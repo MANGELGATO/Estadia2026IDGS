@@ -369,6 +369,18 @@ export const reservacionUpdateSchema = z.object({
     .optional(),
   actividad: z.string().trim().min(2).max(250).optional(),
   registrarEntregaEnBitacora: z.boolean().optional(),
+}).superRefine((data, ctx) => {
+  if (data.horaInicio && data.horaFin) {
+    const [sh, sm] = data.horaInicio.slice(0, 5).split(':').map(Number);
+    const [eh, em] = data.horaFin.slice(0, 5).split(':').map(Number);
+    if (eh * 60 + em <= sh * 60 + sm) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'La hora de fin debe ser posterior a la hora de inicio.',
+        path: ['horaFin'],
+      });
+    }
+  }
 });
 
 /**

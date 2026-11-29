@@ -1,0 +1,96 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { NextRequest } from 'next/server';
+import { POST } from './route';
+import { rateLimiter } from '../../../lib/rateLimit';
+import { addDaysToYmd, getMexicoTodayYmd } from '../../../lib/dateMexico';
+import * as nextAuth from 'next-auth';
+
+const createdRows: Record<string, unknown>[] = [];
+
+vi.mock('../../../lib/directus', () => ({
+  directus: {
+    getItemById: vi.fn(async (collection: string) => {
+      if (collection === 'configuracion') {
+        return { id: 'general', valor: { maxReservationHours: 2, maxAdvanceDays: 14 } };
+      }
+      return null;
+    }),
+    createItem: vi.fn(async (_col: string, data: Record<string, unknown>) => {
+      createdRows.push(data);
+      return data;
+    }),
+  },
+}));
+
+vi.mock('next-auth', () => ({
+  getServerSession: vi.fn(),
+}));
+
+describe('POST /api/solicitudes-espacios — Validación de horario y tipo explícito', () => {
+  const getServerSessionMock = vi.mocked(nextAuth.getServerSession);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    createdRows.length = 0;
+    rateLimiter.reset();
+    getServerSessionMock.mockResolvedValue({
+      user: {
+        id: 'kc-usr-esp-1',
+        name: 'Mariana Gómez',
+        email: 'mariana@plai.mx',
+        role: 'usuario',
+      },
+    });
+  });
+
+  it('rechaza con 400 horas de inicio a las 20:00 o posteriores (evita duración cero o negativa)', async () => {
+    const validDate = addDaysToYmd(getMexicoTodayYmd(), 2);
+
+    for (const invalidHour of ['20:00', '21:30', '07:30']) {
+      const res = await POST(
+        new NextRequest('http://localhost:3000/api/solicitudes-espacios', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            espacioId: 'auditorio',
+            nombreSolicitante: 'Mariana Gómez',
+            email: 'mariana@plai.mx',
+            fecha: validDate,
+            hora: invalidHour,
+            proposito: 'Presentación de resultados de innovación',
+            acceptPrivacy: true,
+          }),
+        })
+      );
+      expect(res.status).toBe(400);
+    }
+    expect(createdRows).toHaveLength(0);
+  });
+
+  it('calcula horaFin positiva acotada al cierre (20:00) y persiste tipo="espacio"', async () => {
+    const validDate = addDaysToYmd(getMexicoTodayYmd(), 2);
+
+    const res = await POST(
+      new NextRequest('http://localhost:3000/api/solicitudes-espacios', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          espacioId: 'auditorio',
+          nombreSolicitante: 'Mariana Gómez',
+          email: 'mariana@plai.mx',
+          fecha: validDate,
+          hora: '19:30',
+          proposito: 'Cierre de hackathon universitario',
+          acceptPrivacy: true,
+        }),
+      })
+    );
+
+    expect(res.status).toBe(201);
+    const json = await res.json();
+    expect(json.data.reserva.tipo).toBe('espacio');
+    expect(json.data.reserva.horaInicio).toBe('19:30');
+    expect(json.data.reserva.horaFin).toBe('20:00');
+    expect(createdRows[0].tipo).toBe('espacio');
+  });
+});

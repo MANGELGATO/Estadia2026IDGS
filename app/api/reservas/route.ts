@@ -138,6 +138,7 @@ export async function POST(req: NextRequest) {
     const newReserva: ReservacionItem = {
       id,
       folio,
+      tipo: 'equipo',
       categoriaId: catSlug,
       equipoId: device ? device.id : undefined,
       codigoPlaiAsignado: device?.inventoryNumber,

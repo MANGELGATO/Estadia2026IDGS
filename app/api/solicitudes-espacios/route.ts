@@ -105,8 +105,27 @@ export async function POST(req: NextRequest) {
 
     const maxReservationHours = Math.max(1, Math.min(8, Number(sysConfig.maxReservationHours || 2)));
     const [h, m] = parsed.data.hora.split(':').map(Number);
-    const endH = Math.min((h || 10) + maxReservationHours, 20);
-    const horaFin = `${String(endH).padStart(2, '0')}:${String(m || 0).padStart(2, '0')}`;
+    const startMinutes = h * 60 + m;
+    const OPENING_MINUTES = 8 * 60; // 08:00
+    const CLOSING_MINUTES = 20 * 60; // 20:00
+
+    if (startMinutes < OPENING_MINUTES || startMinutes >= CLOSING_MINUTES) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: 'El horario permitido para solicitudes de espacio es de 08:00 a 19:59 (cierre a las 20:00).',
+          errors: {
+            hora: ['Selecciona una hora de inicio entre 08:00 y 19:59 (el laboratorio cierra a las 20:00).'],
+          },
+        },
+        { status: 400 }
+      );
+    }
+
+    const endMinutes = Math.min(startMinutes + maxReservationHours * 60, CLOSING_MINUTES);
+    const endH = Math.floor(endMinutes / 60);
+    const endM = endMinutes % 60;
+    const horaFin = `${String(endH).padStart(2, '0')}:${String(endM).padStart(2, '0')}`;
 
     const authoritativeEmail = isStaffRole(auth.user.role)
       ? parsed.data.email
@@ -115,6 +134,7 @@ export async function POST(req: NextRequest) {
     const nuevaReservaEspacio: ReservacionItem = {
       id: generateEntityId('esp'),
       folio,
+      tipo: 'espacio',
       categoriaId: catSlug,
       codigoPlaiAsignado: `ESPACIO-${parsed.data.espacioId.toUpperCase()}`,
       usuarioId: auth.user.id || undefined,

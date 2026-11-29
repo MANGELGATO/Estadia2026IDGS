@@ -3,8 +3,10 @@ import { generateEntityId } from './folio';
 import { mexicoLocalToUtcIso } from './dateMexico';
 import { extractMediaFileId, deleteDirectusMediaFile } from './directusMedia';
 import {
+  normalizeReservacionTipo,
   reservationRequiresEquipment,
   validateReservacionTransition,
+  type ReservacionTipo,
 } from './reservationState';
 import type { DeviceItem, AppItem } from './mockData';
 
@@ -22,6 +24,19 @@ export class EquipoStateConflictError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'EquipoStateConflictError';
+  }
+}
+
+/**
+ * Error de recurso no encontrado en la capa de negocio (HTTP 404 Not Found).
+ */
+export class EntityNotFoundError extends Error {
+  public readonly statusCode = 404;
+  public readonly code = 'ENTITY_NOT_FOUND';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'EntityNotFoundError';
   }
 }
 
@@ -450,6 +465,51 @@ export async function insertBitacoraEntregaInDB(
   reservaId?: string,
   options?: { skipEquipoTransition?: boolean }
 ): Promise<boolean> {
+  const linkedReservacionId = (reservaId || item.reservacionId || '').trim() || null;
+
+  // 1. Validar la reservación vinculada ANTES de tocar ningún equipo ni crear registros en Directus.
+  //    Cuando `skipEquipoTransition` es true, `PUT /api/reservaciones` ya validó la reservación y
+  //    transicionó su estado y el del equipo; en entrega manual (`POST /api/bitacora`), exigimos
+  //    que exista (404), sea de tipo 'equipo', esté 'Aprobada' y coincida con el equipo entregado (409).
+  if (linkedReservacionId && !options?.skipEquipoTransition) {
+    const linkedReserva = await directus.getItemById<ReservacionRow>(
+      'reservaciones',
+      linkedReservacionId
+    );
+    if (!linkedReserva) {
+      throw new EntityNotFoundError(
+        `No se encontró la reservación vinculada con ID "${linkedReservacionId}".`
+      );
+    }
+
+    const linkedTipo = normalizeReservacionTipo(linkedReserva.tipo);
+    if (!reservationRequiresEquipment({ tipo: linkedTipo })) {
+      throw new EquipoStateConflictError(
+        `La reservación ${linkedReserva.folio} es de tipo "${linkedTipo}" y no admite entrega física de equipo en Bitácora.`
+      );
+    }
+
+    if (linkedReserva.estado !== 'Aprobada') {
+      throw new EquipoStateConflictError(
+        `Solo se pueden entregar reservaciones en estado "Aprobada". La reservación ${linkedReserva.folio} se encuentra en "${linkedReserva.estado}".`
+      );
+    }
+
+    if (!linkedReserva.equipo_id) {
+      throw new EquipoStateConflictError(
+        `La reservación ${linkedReserva.folio} no tiene un equipo físico asignado. Asigna primero un dispositivo en Reservaciones.`
+      );
+    }
+
+    if (linkedReserva.equipo_id !== item.equipoId) {
+      throw new EquipoStateConflictError(
+        `El equipo entregado (${item.codigoPlai}) no coincide con el equipo asignado a la reservación ${linkedReserva.folio} (${linkedReserva.codigo_plai_asignado || linkedReserva.equipo_id}). Entrega el equipo asignado o reasígnalo primero en Reservaciones.`
+      );
+    }
+  }
+
+  let previousEquipoEstado: DeviceItem['status'] | null = null;
+
   if (item.equipoId) {
     // Impedir doble préstamo activo sobre el mismo equipo
     const alreadyLoaned = await hasActiveBitacoraLoanInDB(item.equipoId);
@@ -460,10 +520,9 @@ export async function insertBitacoraEntregaInDB(
     }
 
     if (!options?.skipEquipoTransition) {
-      // Si el equipo está Reservado, verificar que pertenezca a esta reservación (si existe una aprobada)
       const currentEquipo = await directus.getItemById<EquipoRow>('equipos', item.equipoId);
       if (!currentEquipo) {
-        throw new EquipoStateConflictError(
+        throw new EntityNotFoundError(
           `No se encontró el equipo ${item.codigoPlai} en el inventario.`
         );
       }
@@ -473,7 +532,9 @@ export async function insertBitacoraEntregaInDB(
           'filter[equipo_id][_eq]': item.equipoId,
           'filter[estado][_eq]': 'Aprobada',
         });
-        const ownedByAnother = holdingReservas.some((r) => !reservaId || r.id !== reservaId);
+        const ownedByAnother = holdingReservas.some(
+          (r) => !linkedReservacionId || r.id !== linkedReservacionId
+        );
         if (ownedByAnother) {
           throw new EquipoStateConflictError(
             `El equipo ${item.codigoPlai} está reservado por otra solicitud aprobada y no puede entregarse sin vincularla.`
@@ -481,40 +542,48 @@ export async function insertBitacoraEntregaInDB(
         }
       }
 
+      previousEquipoEstado = currentEquipo.estado;
       await transitionEquipoStatusInDB(item.equipoId, 'En uso', {
-        allowFrom: reservaId ? ['Reservado', 'Disponible'] : ['Disponible', 'Reservado'],
+        allowFrom: linkedReservacionId ? ['Reservado', 'Disponible'] : ['Disponible'],
         contextLabel: 'registrar entrega en bitácora',
       });
     }
   }
 
-  const linkedReservacionId = reservaId || item.reservacionId || null;
+  try {
+    await directus.createItem<BitacoraRow>('bitacora_uso', {
+      id: item.id,
+      reservacion_id: linkedReservacionId,
+      equipo_id: item.equipoId,
+      codigo_plai: item.codigoPlai,
+      equipo_nombre: item.equipoNombre,
+      usuario_nombre: item.usuarioNombre,
+      usuario_email: item.usuarioEmail,
+      usuario_dependencia: item.usuarioDependencia || null,
+      fecha_entrega: toIsoTimestamp(item.fechaEntrega),
+      fecha_devolucion_estimada: toIsoTimestamp(item.fechaDevolucionEstimada),
+      estado_prestamo: item.estadoPrestamo || 'Activo',
+      condicion_entrega: item.condicionEntrega || 'Excelente',
+      accesorios_entregados: item.accesoriosEntregados || 'Equipo completo',
+      observaciones_entrega: item.observacionesEntrega || null,
+      incidencia_generada: false,
+      admin_entrega: item.adminEntrega || 'Administrador PLAi',
+    });
+  } catch (createError) {
+    // Compensación: si falló la creación en bitacora_uso tras transicionar el equipo,
+    // restaurar su estado anterior para no dejarlo atorado en "En uso" sin préstamo.
+    if (item.equipoId && previousEquipoEstado && !options?.skipEquipoTransition) {
+      await directus
+        .updateItem<EquipoRow>('equipos', item.equipoId, { estado: previousEquipoEstado })
+        .catch(() => {});
+    }
+    throw createError;
+  }
 
-  await directus.createItem<BitacoraRow>('bitacora_uso', {
-    id: item.id,
-    reservacion_id: linkedReservacionId,
-    equipo_id: item.equipoId,
-    codigo_plai: item.codigoPlai,
-    equipo_nombre: item.equipoNombre,
-    usuario_nombre: item.usuarioNombre,
-    usuario_email: item.usuarioEmail,
-    usuario_dependencia: item.usuarioDependencia || null,
-    fecha_entrega: toIsoTimestamp(item.fechaEntrega),
-    fecha_devolucion_estimada: toIsoTimestamp(item.fechaDevolucionEstimada),
-    estado_prestamo: item.estadoPrestamo || 'Activo',
-    condicion_entrega: item.condicionEntrega || 'Excelente',
-    accesorios_entregados: item.accesoriosEntregados || 'Equipo completo',
-    observaciones_entrega: item.observacionesEntrega || null,
-    incidencia_generada: false,
-    admin_entrega: item.adminEntrega || 'Administrador PLAi',
-  });
-
-  // Sincronizar reservación vinculada
-  if (linkedReservacionId) {
+  // Sincronizar reservación vinculada (ya validada como Aprobada + mismo equipo)
+  if (linkedReservacionId && !options?.skipEquipoTransition) {
     await directus.updateItem<ReservacionRow>('reservaciones', linkedReservacionId, {
       estado: 'En uso',
-      codigo_plai_asignado: item.codigoPlai,
-      equipo_id: item.equipoId,
     });
   }
 
@@ -621,6 +690,8 @@ export async function updateBitacoraDevolucionInDB(
 export interface ReservacionItem {
   id: string;
   folio: string;
+  /** Tipo inmutable fijado por el servidor al crear la reservación */
+  tipo: ReservacionTipo;
   categoriaId: string;
   equipoId?: string;
   codigoPlaiAsignado?: string;
@@ -645,6 +716,7 @@ export interface ReservacionItem {
 interface ReservacionRow {
   id: string;
   folio: string;
+  tipo?: ReservacionTipo | null;
   categoria_id: string;
   equipo_id?: string | null;
   codigo_plai_asignado?: string | null;
@@ -694,6 +766,7 @@ export async function getReservacionesFromDB(
   return filtered.map((r) => ({
     id: r.id,
     folio: r.folio,
+    tipo: normalizeReservacionTipo(r.tipo),
     categoriaId: r.categoria_id,
     equipoId: r.equipo_id || undefined,
     codigoPlaiAsignado: r.codigo_plai_asignado || undefined,
@@ -719,6 +792,7 @@ export async function insertReservacionInDB(item: ReservacionItem): Promise<bool
   await directus.createItem<ReservacionRow>('reservaciones', {
     id: item.id,
     folio: item.folio,
+    tipo: normalizeReservacionTipo(item.tipo),
     categoria_id: item.categoriaId,
     equipo_id: item.equipoId || null,
     codigo_plai_asignado: item.codigoPlaiAsignado || null,
@@ -752,12 +826,8 @@ export async function updateReservacionInDB(
   const prevEstado = existing.estado;
   const nextEstado = update.estado ?? existing.estado;
   const targetEquipoId = update.equipoId ?? existing.equipo_id ?? undefined;
-  const requiresEquipment = reservationRequiresEquipment({
-    id: existing.id,
-    folio: existing.folio,
-    codigoPlaiAsignado: update.codigoPlaiAsignado ?? existing.codigo_plai_asignado,
-    actividad: update.actividad ?? existing.actividad,
-  });
+  // Seguridad: el tipo es inmutable y solo se lee de la fila persistida (nunca de texto editable)
+  const requiresEquipment = reservationRequiresEquipment({ tipo: existing.tipo });
 
   // Comprobar si existe un préstamo activo en bitácora (para distinguir En uso con/sin préstamo)
   const hasActiveLoan = targetEquipoId ? await hasActiveBitacoraLoanInDB(targetEquipoId) : false;
@@ -1267,6 +1337,7 @@ export async function insertCursoInDB(curso: CursoAgendaItem): Promise<CursoAgen
   await insertReservacionInDB({
     id: generateEntityId('res'),
     folio: curso.id,
+    tipo: 'curso',
     categoriaId: curso.titulo.toLowerCase().includes('rob')
       ? 'robotica'
       : curso.titulo.toLowerCase().includes('impres')

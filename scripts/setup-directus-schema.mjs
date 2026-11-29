@@ -213,6 +213,18 @@ const COLLECTIONS = [
     fields: [
       { field: 'id', type: 'string', schema: { is_primary_key: true, max_length: 64 }, meta: { interface: 'input', required: true } },
       { field: 'folio', type: 'string', schema: { max_length: 40, is_unique: true, is_nullable: false }, meta: { interface: 'input', required: true } },
+      {
+        field: 'tipo',
+        type: 'string',
+        schema: { max_length: 20, default_value: 'equipo', is_nullable: false },
+        meta: {
+          interface: 'select-dropdown',
+          required: true,
+          readonly: true,
+          options: dropdownChoices(['equipo', 'espacio', 'curso']),
+          note: 'Tipo inmutable fijado por el servidor al crear la reservación (equipo | espacio | curso)',
+        },
+      },
       { field: 'categoria_id', type: 'string', schema: { max_length: 64 }, meta: { interface: 'select-dropdown-m2o' } },
       { field: 'equipo_id', type: 'string', schema: { max_length: 64 }, meta: { interface: 'select-dropdown-m2o' } },
       { field: 'codigo_plai_asignado', type: 'string', schema: { max_length: 80 }, meta: { interface: 'input' } },

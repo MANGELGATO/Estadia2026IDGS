@@ -19,6 +19,7 @@ interface MockEquipo {
 interface MockReserva {
   id: string;
   folio: string;
+  tipo: 'equipo' | 'espacio' | 'curso';
   categoria_id: string;
   equipo_id: string | null;
   codigo_plai_asignado: string | null;
@@ -76,6 +77,9 @@ vi.mock('../../../lib/directus', () => ({
       return [];
     }),
     getItemById: vi.fn(async (collection: string, id: string) => {
+      if (collection === 'configuracion') {
+        return { id: 'general', valor: { maxReservationHours: 2, maxAdvanceDays: 14 } };
+      }
       if (collection === 'equipos') return state.equipos.find((e) => e.id === id) ?? null;
       if (collection === 'reservaciones') return state.reservaciones.find((r) => r.id === id) ?? null;
       if (collection === 'bitacora_uso') return state.bitacora_uso.find((b) => b.id === id) ?? null;
@@ -146,6 +150,7 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
       {
         id: 'res-1',
         folio: 'RES-001',
+        tipo: 'equipo',
         categoria_id: 'realidad-virtual',
         equipo_id: 'vr-01',
         codigo_plai_asignado: '5151000013-1',
@@ -161,6 +166,7 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
       {
         id: 'res-2',
         folio: 'RES-002',
+        tipo: 'equipo',
         categoria_id: 'realidad-virtual',
         equipo_id: 'vr-01',
         codigo_plai_asignado: '5151000013-1',
@@ -294,7 +300,7 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
           id: 'res-1',
           estado: 'En uso',
           observacionesAdmin: 'Se agregó adaptador USB-C adicional',
-          horaFin: '12:30',
+          horaFin: '11:30',
         }),
       })
     );
@@ -450,6 +456,7 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
     state.reservaciones.push({
       id: 'res-sin-equipo',
       folio: 'RES-20261126-ABCDEF12',
+      tipo: 'equipo',
       categoria_id: 'realidad-virtual',
       equipo_id: null,
       codigo_plai_asignado: null,
@@ -476,6 +483,7 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
     state.reservaciones.push({
       id: 'esp-1',
       folio: 'ESP-20261126-11223344',
+      tipo: 'espacio',
       categoria_id: 'computo-multimedia',
       equipo_id: null,
       codigo_plai_asignado: 'ESPACIO-AUDITORIO',
@@ -517,5 +525,79 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
     );
     expect(espComplete.status).toBe(200);
     expect(state.reservaciones.find((r) => r.id === 'esp-1')?.estado).toBe('Completada');
+  });
+
+  it('no permite evadir el control de equipo escribiendo [ESPACIO: ...] en actividad ni editando la actividad', async () => {
+    // Un usuario escribió "[ESPACIO: falso]" en su reservación de equipo (tipo: 'equipo')
+    state.reservaciones[0].actividad = '[ESPACIO: Auditorio falso] intento de bypass';
+    state.reservaciones[0].equipo_id = null;
+    state.reservaciones[0].codigo_plai_asignado = null;
+    state.equipos[0].estado = 'En mantenimiento';
+
+    // Aunque actividad empieza con "[ESPACIO:", tipo es 'equipo', así que exige equipo disponible -> 409
+    const bypassAttempt = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'res-1', estado: 'Aprobada' }),
+      })
+    );
+    expect(bypassAttempt.status).toBe(409);
+
+    // Si hay equipo disponible, se aprueba, luego se edita actividad a "[ESPACIO: ...]" y se rechaza -> DEBE liberar el equipo
+    state.equipos[0].estado = 'Disponible';
+    const approveOk = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'res-1', estado: 'Aprobada', equipoId: 'vr-01' }),
+      })
+    );
+    expect(approveOk.status).toBe(200);
+    expect(state.equipos[0].estado).toBe('Reservado');
+
+    const rejectWithEditedActivity = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'res-1',
+          estado: 'Rechazada',
+          actividad: '[ESPACIO: editado por admin]',
+        }),
+      })
+    );
+    expect(rejectWithEditedActivity.status).toBe(200);
+    expect(state.equipos[0].estado).toBe('Disponible');
+  });
+
+  it('rechaza con 400 ediciones de horario inválidas (fin <= inicio o duración mayor al máximo configurado)', async () => {
+    const inverted = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'res-1', horaInicio: '14:00', horaFin: '12:00' }),
+      })
+    );
+    expect(inverted.status).toBe(400);
+
+    const tooLong = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'res-1', horaInicio: '10:00', horaFin: '13:30' }),
+      })
+    );
+    expect(tooLong.status).toBe(400);
+
+    // Editar solo horaFin de una reserva que inicia a las 10:00 a 09:00 -> 400
+    const partialInverted = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'res-1', horaFin: '09:00' }),
+      })
+    );
+    expect(partialInverted.status).toBe(400);
   });
 });

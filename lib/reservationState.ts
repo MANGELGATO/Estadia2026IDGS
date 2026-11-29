@@ -5,34 +5,33 @@ export type ReservacionEstado =
   | 'En uso'
   | 'Completada';
 
+export type ReservacionTipo = 'equipo' | 'espacio' | 'curso';
+
+/**
+ * Normaliza un valor de tipo proveniente de Directus al dominio cerrado de tipos.
+ * Por seguridad y compatibilidad con registros existentes previos al campo `tipo`,
+ * cualquier valor no especificado como 'espacio' o 'curso' se trata como 'equipo'.
+ */
+export function normalizeReservacionTipo(raw?: string | null): ReservacionTipo {
+  if (raw === 'espacio' || raw === 'curso') {
+    return raw;
+  }
+  return 'equipo';
+}
+
 /**
  * Determina si una reservación corresponde a un equipo físico del inventario
  * (requiere `equipoId` válido y cierre por devolución en Bitácora) o si es una
- * solicitud de espacio físico / curso / visita (no usa equipo del inventario).
+ * solicitud de espacio físico / curso / visita.
+ *
+ * Seguridad: se decide EXCLUSIVAMENTE por el campo inmutable `tipo` fijado por
+ * el servidor al crear la reservación — NUNCA por folio, código ni texto libre
+ * de `actividad` controlado por el usuario.
  */
 export function reservationRequiresEquipment(reserva: {
-  id?: string | null;
-  folio?: string | null;
-  codigoPlaiAsignado?: string | null;
-  actividad?: string | null;
+  tipo?: ReservacionTipo | string | null;
 }): boolean {
-  const id = String(reserva.id || '');
-  const folio = String(reserva.folio || '').toUpperCase();
-  const codigo = String(reserva.codigoPlaiAsignado || '').toUpperCase();
-  const actividad = String(reserva.actividad || '');
-
-  if (
-    id.startsWith('esp-') ||
-    folio.startsWith('ESP-') ||
-    folio.startsWith('CUR-') ||
-    codigo.startsWith('ESPACIO-') ||
-    actividad.startsWith('[ESPACIO:') ||
-    actividad.startsWith('[CURSO / VISITA]')
-  ) {
-    return false;
-  }
-
-  return true;
+  return normalizeReservacionTipo(reserva.tipo) === 'equipo';
 }
 
 /**

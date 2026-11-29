@@ -249,7 +249,7 @@ export default function EspaciosPage() {
                     </div>
                     <div className="flex flex-col gap-1">
                       <label className="flex items-center gap-1 font-heading text-[0.85rem] font-semibold text-navy"><Clock size={14}/> Hora de inicio</label>
-                      <input name="horaInicio" type="time" defaultValue="10:00" className="w-full rounded-xl border border-black/[0.08] bg-[#F4F6F9] px-4 py-3 text-[0.9rem] outline-none transition-all focus:border-plai focus:ring-2 focus:ring-plai/10" required />
+                      <input name="horaInicio" type="time" min="08:00" max="19:30" defaultValue="10:00" className="w-full rounded-xl border border-black/[0.08] bg-[#F4F6F9] px-4 py-3 text-[0.9rem] outline-none transition-all focus:border-plai focus:ring-2 focus:ring-plai/10" required />
                     </div>
                   </div>
 

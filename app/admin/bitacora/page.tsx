@@ -14,6 +14,7 @@ import {
 import StatCard from '../../components/admin/StatCard';
 import type { BitacoraItem, DeviceItem, ReservacionItem } from '../../../lib/db';
 import { formatMexicoDateTime, getMexicoDateTimeLocalInput } from '../../../lib/dateMexico';
+import { reservationRequiresEquipment } from '../../../lib/reservationState';
 
 export default function BitacoraPage() {
   const [logs, setLogs] = useState<BitacoraItem[]>([]);
@@ -411,10 +412,10 @@ export default function BitacoraPage() {
             </div>
 
             <form onSubmit={handleEntregaSubmit} className="flex flex-col gap-4">
-              {reservaciones.filter(r => r.estado === 'Aprobada' || r.estado === 'Pendiente').length > 0 && (
+              {reservaciones.filter(r => r.estado === 'Aprobada' && reservationRequiresEquipment(r) && Boolean(r.equipoId)).length > 0 && (
                 <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5">
                   <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-blue-900">
-                    Vincular con Reservación Aprobada / Pendiente (Opcional - Autocompleta datos)
+                    Vincular con Reservación de Equipo Aprobada (Opcional - Autocompleta datos)
                   </label>
                   <select
                     value={entregaReservaId}
@@ -433,12 +434,12 @@ export default function BitacoraPage() {
                     }}
                     className="w-full rounded-lg border border-blue-300 bg-white p-2 text-xs text-navy focus:border-plai focus:outline-none"
                   >
-                    <option value="">-- Entrega directa sin reservación previa o selecciona un folio --</option>
+                    <option value="">-- Entrega directa sin reservación previa o selecciona un folio aprobado --</option>
                     {reservaciones
-                      .filter(r => r.estado === 'Aprobada' || r.estado === 'Pendiente')
+                      .filter(r => r.estado === 'Aprobada' && reservationRequiresEquipment(r) && Boolean(r.equipoId))
                       .map(r => (
                         <option key={r.id} value={r.id}>
-                          [{r.estado}] {r.folio} — {r.usuarioNombre} ({r.codigoPlaiAsignado || r.categoriaId}) · {r.fechaUso}
+                          [Aprobada] {r.folio} — {r.usuarioNombre} ({r.codigoPlaiAsignado || r.categoriaId}) · {r.fechaUso}
                         </option>
                       ))}
                   </select>

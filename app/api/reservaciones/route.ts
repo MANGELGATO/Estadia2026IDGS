@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import {
   getReservacionesFromDB,
+  getSystemConfigFromDB,
   updateReservacionInDB,
   getEquiposFromDB,
   insertBitacoraEntregaInDB,
@@ -24,6 +25,11 @@ function normalizeStr(s?: string): string {
     .toLowerCase()
     .replace(/-/g, ' ')
     .trim();
+}
+
+function timeToMinutes(hhmm: string): number {
+  const [h, m] = hhmm.slice(0, 5).split(':').map(Number);
+  return h * 60 + m;
 }
 
 export async function GET() {
@@ -94,13 +100,46 @@ export async function PUT(req: NextRequest) {
       );
     }
 
+    // Validar horario resultante cuando el admin edita horaInicio o horaFin
+    if (horaInicio !== undefined || horaFin !== undefined) {
+      const effectiveStart = (horaInicio ?? reserva.horaInicio).slice(0, 5);
+      const effectiveEnd = (horaFin ?? reserva.horaFin).slice(0, 5);
+      const durationMinutes = timeToMinutes(effectiveEnd) - timeToMinutes(effectiveStart);
+
+      if (durationMinutes <= 0) {
+        return NextResponse.json(
+          {
+            success: false,
+            message: 'La hora de fin debe ser posterior a la hora de inicio.',
+            errors: {
+              horaFin: ['La hora de fin debe ser posterior a la hora de inicio.'],
+            },
+          },
+          { status: 400 }
+        );
+      }
+
+      const sysConfig = await getSystemConfigFromDB();
+      const maxReservationHours = Math.max(1, Number(sysConfig.maxReservationHours || 2));
+      if (durationMinutes > maxReservationHours * 60) {
+        return NextResponse.json(
+          {
+            success: false,
+            message: `La duración máxima permitida por reservación es de ${maxReservationHours} hora(s).`,
+            errors: {
+              horaFin: [
+                `La duración máxima configurada para reservaciones es de ${maxReservationHours} hora(s).`,
+              ],
+            },
+          },
+          { status: 400 }
+        );
+      }
+    }
+
     const allEquipos = await getEquiposFromDB();
-    const requiresEquipment = reservationRequiresEquipment({
-      id: reserva.id,
-      folio: reserva.folio,
-      codigoPlaiAsignado: reserva.codigoPlaiAsignado,
-      actividad: reserva.actividad,
-    });
+    // Decisión basada exclusivamente en el campo inmutable `tipo` fijado por el servidor
+    const requiresEquipment = reservationRequiresEquipment({ tipo: reserva.tipo });
 
     const effectiveEstado =
       estado ?? (registrarEntregaEnBitacora && reserva.estado !== 'En uso' ? 'En uso' : undefined);

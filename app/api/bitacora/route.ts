@@ -5,6 +5,7 @@ import {
   updateBitacoraDevolucionInDB,
   getEquipoByCodigoPLAi,
   insertIncidenciaInDB,
+  EntityNotFoundError,
   EquipoStateConflictError,
   BitacoraItem,
   IncidenciaItem,
@@ -106,6 +107,12 @@ export async function POST(req: NextRequest) {
       { status: 201 }
     );
   } catch (error) {
+    if (error instanceof EntityNotFoundError) {
+      return NextResponse.json(
+        { success: false, message: error.message },
+        { status: 404 }
+      );
+    }
     if (error instanceof EquipoStateConflictError) {
       return NextResponse.json(
         { success: false, message: error.message },

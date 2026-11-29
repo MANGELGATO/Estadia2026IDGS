@@ -1,17 +1,27 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
-import { PUT } from './route';
+import { POST, PUT } from './route';
 import * as nextAuth from 'next-auth';
 
 interface MockEquipo {
   id: string;
+  categoria_id: string;
+  nombre: string;
+  marca: string;
+  modelo: string;
   codigo_plai: string;
   estado: string;
+  ubicacion: string;
+  especificaciones: string[];
+  accesorios: string[];
 }
 
 interface MockReserva {
   id: string;
-  equipo_id: string;
+  folio: string;
+  tipo: 'equipo' | 'espacio' | 'curso';
+  equipo_id: string | null;
+  codigo_plai_asignado: string | null;
   usuario_email: string;
   estado: string;
 }
@@ -41,6 +51,7 @@ const state = {
   reservaciones: [] as MockReserva[],
   bitacora_uso: [] as MockBitacora[],
   incidencias: [] as Record<string, unknown>[],
+  failNextBitacoraCreate: false,
 };
 
 vi.mock('../../../lib/directus', () => ({
@@ -52,6 +63,14 @@ vi.mock('../../../lib/directus', () => ({
       return null;
     }),
     getItems: vi.fn(async (collection: string, params?: Record<string, string | number>) => {
+      if (collection === 'equipos') {
+        return state.equipos.filter((e) => {
+          if (params?.['filter[codigo_plai][_eq]'] && e.codigo_plai !== params['filter[codigo_plai][_eq]']) {
+            return false;
+          }
+          return true;
+        });
+      }
       if (collection === 'bitacora_uso') {
         return state.bitacora_uso.filter((b) => {
           if (params?.['filter[equipo_id][_eq]'] && b.equipo_id !== params['filter[equipo_id][_eq]']) {
@@ -101,6 +120,31 @@ vi.mock('../../../lib/directus', () => ({
       return patch;
     }),
     createItem: vi.fn(async (collection: string, data: Record<string, unknown>) => {
+      if (collection === 'bitacora_uso') {
+        if (state.failNextBitacoraCreate) {
+          state.failNextBitacoraCreate = false;
+          throw new Error('Simulated Directus FK failure');
+        }
+        state.bitacora_uso.push({
+          id: String(data.id),
+          reservacion_id: (data.reservacion_id as string | null) ?? null,
+          equipo_id: String(data.equipo_id),
+          codigo_plai: String(data.codigo_plai),
+          equipo_nombre: String(data.equipo_nombre),
+          usuario_nombre: String(data.usuario_nombre),
+          usuario_email: String(data.usuario_email),
+          fecha_entrega: String(data.fecha_entrega),
+          fecha_devolucion_estimada: String(data.fecha_devolucion_estimada),
+          fecha_devolucion_real: null,
+          estado_prestamo: 'Activo',
+          condicion_entrega: 'Excelente',
+          condicion_devolucion: null,
+          accesorios_entregados: String(data.accesorios_entregados || 'Equipo completo'),
+          accesorios_devueltos: null,
+          admin_entrega: String(data.admin_entrega || 'Admin PLAi'),
+          admin_recibe: null,
+        });
+      }
       if (collection === 'incidencias') {
         state.incidencias.push(data);
       }
@@ -113,11 +157,12 @@ vi.mock('next-auth', () => ({
   getServerSession: vi.fn(),
 }));
 
-describe('PUT /api/bitacora — Devolución segura (404, 409 doble clic y vínculo a reservación)', () => {
+describe('/api/bitacora — Entregas y devoluciones seguras', () => {
   const getServerSessionMock = vi.mocked(nextAuth.getServerSession);
 
   beforeEach(() => {
     vi.clearAllMocks();
+    state.failNextBitacoraCreate = false;
     getServerSessionMock.mockResolvedValue({
       user: {
         id: 'kc-admin-1',
@@ -127,10 +172,39 @@ describe('PUT /api/bitacora — Devolución segura (404, 409 doble clic y víncu
       },
     });
 
-    state.equipos = [{ id: 'vr-01', codigo_plai: '5151000013-1', estado: 'En uso' }];
+    state.equipos = [
+      {
+        id: 'vr-01',
+        categoria_id: 'realidad-virtual',
+        nombre: 'Meta Quest 3 #1',
+        marca: 'Meta',
+        modelo: 'Quest 3',
+        codigo_plai: '5151000013-1',
+        estado: 'En uso',
+        ubicacion: 'Laboratorio VR',
+        especificaciones: ['512 GB'],
+        accesorios: ['2 Controles'],
+      },
+    ];
     state.reservaciones = [
-      { id: 'res-1', equipo_id: 'vr-01', usuario_email: 'uno@plai.mx', estado: 'En uso' },
-      { id: 'res-otra', equipo_id: 'vr-01', usuario_email: 'otra@plai.mx', estado: 'En uso' },
+      {
+        id: 'res-1',
+        folio: 'RES-001',
+        tipo: 'equipo',
+        equipo_id: 'vr-01',
+        codigo_plai_asignado: '5151000013-1',
+        usuario_email: 'uno@plai.mx',
+        estado: 'En uso',
+      },
+      {
+        id: 'res-otra',
+        folio: 'RES-002',
+        tipo: 'equipo',
+        equipo_id: 'vr-01',
+        codigo_plai_asignado: '5151000013-1',
+        usuario_email: 'otra@plai.mx',
+        estado: 'En uso',
+      },
     ];
     state.bitacora_uso = [
       {
@@ -156,60 +230,238 @@ describe('PUT /api/bitacora — Devolución segura (404, 409 doble clic y víncu
     state.incidencias = [];
   });
 
-  it('responde 404 cuando el ID de préstamo no existe', async () => {
-    const res = await PUT(
-      new NextRequest('http://localhost:3000/api/bitacora', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: 'bit-inexistente',
-          fechaDevolucionReal: '2026-12-01T18:00',
-          condicionDevolucion: 'Excelente',
-        }),
-      })
-    );
-    expect(res.status).toBe(404);
+  describe('PUT /api/bitacora (Devolución)', () => {
+    it('responde 404 cuando el ID de préstamo no existe', async () => {
+      const res = await PUT(
+        new NextRequest('http://localhost:3000/api/bitacora', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: 'bit-inexistente',
+            fechaDevolucionReal: '2026-12-01T18:00',
+            condicionDevolucion: 'Excelente',
+          }),
+        })
+      );
+      expect(res.status).toBe(404);
+    });
+
+    it('cierra solo la reservación vinculada y rechaza con 409 un doble clic sin duplicar incidencias', async () => {
+      const payload = {
+        id: 'bit-1',
+        fechaDevolucionReal: '2026-12-01T18:00',
+        condicionDevolucion: 'Dañado',
+        accesoriosDevueltos: 'Falta cable USB-C',
+        incidenciaGenerada: true,
+        descripcionIncidencia: 'Lente rayado al retornar.',
+      };
+
+      const firstReturn = await PUT(
+        new NextRequest('http://localhost:3000/api/bitacora', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        })
+      );
+      expect(firstReturn.status).toBe(200);
+      expect(state.bitacora_uso[0].estado_prestamo).toBe('Con Incidencia');
+      expect(state.equipos[0].estado).toBe('En mantenimiento');
+      expect(state.incidencias).toHaveLength(1);
+      expect(state.reservaciones.find((r) => r.id === 'res-1')?.estado).toBe('Completada');
+      expect(state.reservaciones.find((r) => r.id === 'res-otra')?.estado).toBe('En uso');
+
+      const doubleClick = await PUT(
+        new NextRequest('http://localhost:3000/api/bitacora', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...payload,
+            condicionDevolucion: 'Excelente',
+          }),
+        })
+      );
+      expect(doubleClick.status).toBe(409);
+      expect(state.bitacora_uso[0].condicion_devolucion).toBe('Dañado');
+      expect(state.incidencias).toHaveLength(1);
+    });
   });
 
-  it('cierra solo la reservación vinculada y rechaza con 409 un doble clic sin duplicar incidencias', async () => {
-    const payload = {
-      id: 'bit-1',
-      fechaDevolucionReal: '2026-12-01T18:00',
-      condicionDevolucion: 'Dañado',
-      accesoriosDevueltos: 'Falta cable USB-C',
-      incidenciaGenerada: true,
-      descripcionIncidencia: 'Lente rayado al retornar.',
-    };
+  describe('POST /api/bitacora (Validación estricta de reservación vinculada)', () => {
+    beforeEach(() => {
+      state.bitacora_uso = [];
+      state.equipos = [
+        {
+          id: 'eq-x',
+          categoria_id: 'realidad-virtual',
+          nombre: 'Meta Quest 3 X',
+          marca: 'Meta',
+          modelo: 'Quest 3',
+          codigo_plai: 'PLAI-X',
+          estado: 'Reservado',
+          ubicacion: 'Laboratorio VR',
+          especificaciones: ['512 GB'],
+          accesorios: ['2 Controles'],
+        },
+        {
+          id: 'eq-y',
+          categoria_id: 'realidad-virtual',
+          nombre: 'Meta Quest 3 Y',
+          marca: 'Meta',
+          modelo: 'Quest 3',
+          codigo_plai: 'PLAI-Y',
+          estado: 'Disponible',
+          ubicacion: 'Laboratorio VR',
+          especificaciones: ['512 GB'],
+          accesorios: ['2 Controles'],
+        },
+      ];
+      state.reservaciones = [
+        {
+          id: 'res-aprobada-x',
+          folio: 'RES-APR-1',
+          tipo: 'equipo',
+          equipo_id: 'eq-x',
+          codigo_plai_asignado: 'PLAI-X',
+          usuario_email: 'user@plai.mx',
+          estado: 'Aprobada',
+        },
+        {
+          id: 'res-pendiente',
+          folio: 'RES-PEN-1',
+          tipo: 'equipo',
+          equipo_id: 'eq-y',
+          codigo_plai_asignado: 'PLAI-Y',
+          usuario_email: 'user2@plai.mx',
+          estado: 'Pendiente',
+        },
+        {
+          id: 'esp-aprobado',
+          folio: 'ESP-APR-1',
+          tipo: 'espacio',
+          equipo_id: null,
+          codigo_plai_asignado: 'ESPACIO-AUDITORIO',
+          usuario_email: 'user3@plai.mx',
+          estado: 'Aprobada',
+        },
+      ];
+    });
 
-    const firstReturn = await PUT(
-      new NextRequest('http://localhost:3000/api/bitacora', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      })
-    );
-    expect(firstReturn.status).toBe(200);
-    expect(state.bitacora_uso[0].estado_prestamo).toBe('Con Incidencia');
-    expect(state.equipos[0].estado).toBe('En mantenimiento');
-    expect(state.incidencias).toHaveLength(1);
-    // Solo cerró res-1 (su reservación vinculada), NO tocó res-otra
-    expect(state.reservaciones.find((r) => r.id === 'res-1')?.estado).toBe('Completada');
-    expect(state.reservaciones.find((r) => r.id === 'res-otra')?.estado).toBe('En uso');
+    it('rechaza con 409 vincular una reservación Pendiente sin tocar el equipo', async () => {
+      const res = await POST(
+        new NextRequest('http://localhost:3000/api/bitacora', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            codigoPlai: 'PLAI-Y',
+            usuarioNombre: 'Usuario Dos',
+            fechaEntrega: '2026-12-01T10:00',
+            fechaDevolucionEstimada: '2026-12-01T12:00',
+            reservaId: 'res-pendiente',
+          }),
+        })
+      );
+      expect(res.status).toBe(409);
+      expect(state.equipos.find((e) => e.id === 'eq-y')?.estado).toBe('Disponible');
+      expect(state.reservaciones.find((r) => r.id === 'res-pendiente')?.estado).toBe('Pendiente');
+      expect(state.bitacora_uso).toHaveLength(0);
+    });
 
-    // Segundo clic / pestaña desactualizada sobre el mismo préstamo -> 409 Conflict
-    const doubleClick = await PUT(
-      new NextRequest('http://localhost:3000/api/bitacora', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...payload,
-          condicionDevolucion: 'Excelente',
-        }),
-      })
-    );
-    expect(doubleClick.status).toBe(409);
-    // No sobrescribió la primera devolución ni duplicó la incidencia
-    expect(state.bitacora_uso[0].condicion_devolucion).toBe('Dañado');
-    expect(state.incidencias).toHaveLength(1);
+    it('rechaza con 409 vincular una solicitud de espacio sin tocar el equipo', async () => {
+      const res = await POST(
+        new NextRequest('http://localhost:3000/api/bitacora', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            codigoPlai: 'PLAI-Y',
+            usuarioNombre: 'Usuario Tres',
+            fechaEntrega: '2026-12-01T10:00',
+            fechaDevolucionEstimada: '2026-12-01T12:00',
+            reservaId: 'esp-aprobado',
+          }),
+        })
+      );
+      expect(res.status).toBe(409);
+      expect(state.equipos.find((e) => e.id === 'eq-y')?.estado).toBe('Disponible');
+      expect(state.bitacora_uso).toHaveLength(0);
+    });
+
+    it('rechaza con 409 entregar equipo Y en una reservación Aprobada con equipo X (no deja X atorado)', async () => {
+      const res = await POST(
+        new NextRequest('http://localhost:3000/api/bitacora', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            codigoPlai: 'PLAI-Y',
+            usuarioNombre: 'Usuario Uno',
+            fechaEntrega: '2026-12-01T10:00',
+            fechaDevolucionEstimada: '2026-12-01T12:00',
+            reservaId: 'res-aprobada-x',
+          }),
+        })
+      );
+      expect(res.status).toBe(409);
+      expect(state.equipos.find((e) => e.id === 'eq-x')?.estado).toBe('Reservado');
+      expect(state.equipos.find((e) => e.id === 'eq-y')?.estado).toBe('Disponible');
+      expect(state.reservaciones.find((r) => r.id === 'res-aprobada-x')?.estado).toBe('Aprobada');
+      expect(state.bitacora_uso).toHaveLength(0);
+    });
+
+    it('rechaza con 404 un reservaId inexistente sin dejar el equipo en "En uso"', async () => {
+      const res = await POST(
+        new NextRequest('http://localhost:3000/api/bitacora', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            codigoPlai: 'PLAI-Y',
+            usuarioNombre: 'Usuario Uno',
+            fechaEntrega: '2026-12-01T10:00',
+            fechaDevolucionEstimada: '2026-12-01T12:00',
+            reservaId: 'res-fantasma-404',
+          }),
+        })
+      );
+      expect(res.status).toBe(404);
+      expect(state.equipos.find((e) => e.id === 'eq-y')?.estado).toBe('Disponible');
+      expect(state.bitacora_uso).toHaveLength(0);
+    });
+
+    it('revierte el estado del equipo si Directus falla al crear el registro de bitácora', async () => {
+      state.failNextBitacoraCreate = true;
+      const res = await POST(
+        new NextRequest('http://localhost:3000/api/bitacora', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            codigoPlai: 'PLAI-X',
+            usuarioNombre: 'Usuario Uno',
+            fechaEntrega: '2026-12-01T10:00',
+            fechaDevolucionEstimada: '2026-12-01T12:00',
+            reservaId: 'res-aprobada-x',
+          }),
+        })
+      );
+      expect(res.status).toBe(500);
+      expect(state.equipos.find((e) => e.id === 'eq-x')?.estado).toBe('Reservado');
+    });
+
+    it('permite entregar una reservación de equipo Aprobada cuando coincide el dispositivo asignado (201)', async () => {
+      const res = await POST(
+        new NextRequest('http://localhost:3000/api/bitacora', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            codigoPlai: 'PLAI-X',
+            usuarioNombre: 'Usuario Uno',
+            fechaEntrega: '2026-12-01T10:00',
+            fechaDevolucionEstimada: '2026-12-01T12:00',
+            reservaId: 'res-aprobada-x',
+          }),
+        })
+      );
+      expect(res.status).toBe(201);
+      expect(state.equipos.find((e) => e.id === 'eq-x')?.estado).toBe('En uso');
+      expect(state.reservaciones.find((r) => r.id === 'res-aprobada-x')?.estado).toBe('En uso');
+      expect(state.bitacora_uso).toHaveLength(1);
+    });
   });
 });
