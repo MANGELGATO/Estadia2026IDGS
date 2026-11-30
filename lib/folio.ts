@@ -1,12 +1,16 @@
 import crypto from 'node:crypto';
+import { getMexicoTodayYmd } from './dateMexico';
 
 /**
- * Genera folios institucionales criptográficamente únicos:
+ * Genera folios institucionales criptográficamente únicos con fecha en `America/Mexico_City`:
  * `<PREFIX>-YYYYMMDD-<8 caracteres hex aleatorios>` (4 bytes = 4.29 × 10^9 combinaciones/día).
- * Elimina las colisiones del cumpleaños que existían con `Date.now().toString().slice(-4)`.
+ * Usa la fecha local de Guadalajara/CDMX para que después de las 18:00 no salte al día siguiente por UTC.
  */
-export function generateFolio(prefix: 'RES' | 'ESP' | 'INC' | 'CUR'): string {
-  const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+export function generateFolio(
+  prefix: 'RES' | 'ESP' | 'INC' | 'CUR',
+  baseDate: Date = new Date()
+): string {
+  const datePart = getMexicoTodayYmd(baseDate).replace(/-/g, '');
   const randomPart = crypto.randomBytes(4).toString('hex').toUpperCase();
   return `${prefix}-${datePart}-${randomPart}`;
 }

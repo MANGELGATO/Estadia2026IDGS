@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireSession } from '../../../../lib/authGuard';
+import { cleanupOrphanMediaIfUnused } from '../../../../lib/db';
 import { env } from '../../../../lib/env';
 import { logger } from '../../../../lib/logger';
 
@@ -99,4 +101,30 @@ export async function GET(
       { status: 500 }
     );
   }
+}
+
+/**
+ * Elimina un archivo recién subido en `/api/media` si el administrador cancela el formulario
+ * antes de guardar (solo si ningún equipo ni aplicación lo referencia).
+ */
+export async function DELETE(
+  _req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  const auth = await requireSession(['admin']);
+  if (auth.errorResponse) return auth.errorResponse;
+
+  const { id } = await context.params;
+  if (!UUID_REGEX.test(id)) {
+    return NextResponse.json(
+      { success: false, message: 'Identificador de archivo inválido.' },
+      { status: 400 }
+    );
+  }
+
+  await cleanupOrphanMediaIfUnused(`/api/media/${id}`);
+  return NextResponse.json({
+    success: true,
+    message: 'Archivo temporal verificado y limpiado si no estaba en uso.',
+  });
 }

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSystemConfigFromDB, saveSystemConfigInDB } from '../../../lib/db';
+import { DirectusError } from '../../../lib/directus';
 import { requireSession } from '../../../lib/authGuard';
 import { logger } from '../../../lib/logger';
 import { systemConfigSchema } from '../../../lib/validations/schemas';
@@ -22,6 +23,12 @@ export async function GET(req: NextRequest) {
         },
       });
     } catch (error) {
+      if (error instanceof DirectusError && error.status === 503) {
+        return NextResponse.json(
+          { success: false, message: 'El servicio de configuración no está disponible temporalmente.' },
+          { status: 503 }
+        );
+      }
       logger.error(
         'Error al consultar parámetros públicos de configuración',
         { path: '/api/configuracion?scope=public' },
@@ -44,6 +51,12 @@ export async function GET(req: NextRequest) {
       data: config,
     });
   } catch (error) {
+    if (error instanceof DirectusError && error.status === 503) {
+      return NextResponse.json(
+        { success: false, message: 'El servicio de configuración no está disponible temporalmente.' },
+        { status: 503 }
+      );
+    }
     logger.error(
       'Error al consultar configuración del sistema',
       { path: '/api/configuracion' },
@@ -90,6 +103,12 @@ export async function POST(req: NextRequest) {
       data: updated,
     });
   } catch (error) {
+    if (error instanceof DirectusError && error.status === 503) {
+      return NextResponse.json(
+        { success: false, message: 'El servicio de configuración no está disponible temporalmente.' },
+        { status: 503 }
+      );
+    }
     logger.error(
       'Error al guardar configuración del sistema',
       { path: '/api/configuracion' },

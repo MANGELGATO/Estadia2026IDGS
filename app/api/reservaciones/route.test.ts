@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
-import { PUT } from './route';
+import { GET, PUT } from './route';
 import * as nextAuth from 'next-auth';
 
 interface MockEquipo {
@@ -44,6 +44,7 @@ const state = {
   reservaciones: [] as MockReserva[],
   bitacora_uso: [] as MockBitacora[],
   incidencias: [] as { id: string; equipo_id: string; estado: string }[],
+  cursos_agenda: [] as { id: string; estado: string; fecha: string; hora: string }[],
   failNextBitacoraCreate: false,
 };
 
@@ -97,6 +98,7 @@ vi.mock('../../../lib/directus', async (importOriginal) => {
         if (collection === 'equipos') return state.equipos.find((e) => e.id === id) ?? null;
         if (collection === 'reservaciones') return state.reservaciones.find((r) => r.id === id) ?? null;
         if (collection === 'bitacora_uso') return state.bitacora_uso.find((b) => b.id === id) ?? null;
+        if (collection === 'cursos_agenda') return state.cursos_agenda.find((c) => c.id === id) ?? null;
         return null;
       }),
       updateItem: vi.fn(async (collection: string, id: string, patch: Record<string, unknown>) => {
@@ -111,6 +113,12 @@ vi.mock('../../../lib/directus', async (importOriginal) => {
           if (!res) throw new Error('Reserva not found');
           Object.assign(res, patch);
           return { ...res };
+        }
+        if (collection === 'cursos_agenda') {
+          const cur = state.cursos_agenda.find((c) => c.id === id);
+          if (!cur) throw new Error('Curso not found');
+          Object.assign(cur, patch);
+          return { ...cur };
         }
         return patch;
       }),
@@ -202,6 +210,7 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
 
     state.bitacora_uso = [];
     state.incidencias = [];
+    state.cursos_agenda = [];
   });
 
   it('al aprobar y entregar la primera reserva y rechazar la segunda, el equipo sigue "En uso" y no se corrompe', async () => {
@@ -778,5 +787,205 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
       })
     );
     expect(invalidCourseHours.status).toBe(400);
+  });
+
+  it('permite aprobar múltiples reservaciones del mismo equipo en distintas fechas u horarios sin traslape', async () => {
+    state.reservaciones.push({
+      id: 'res-otro-dia',
+      folio: 'RES-003',
+      tipo: 'equipo',
+      categoria_id: 'realidad-virtual',
+      equipo_id: 'vr-01',
+      codigo_plai_asignado: '5151000013-1',
+      usuario_keycloak_id: 'kc-usr-3',
+      usuario_nombre: 'Usuario Tres',
+      usuario_email: 'tres@plai.mx',
+      fecha_uso: '2026-12-03',
+      hora_inicio: '10:00',
+      hora_fin: '12:00',
+      actividad: 'Práctica VR otro día',
+      estado: 'Pendiente',
+    });
+
+    const approveDay1 = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'res-1', estado: 'Aprobada', equipoId: 'vr-01' }),
+      })
+    );
+    expect(approveDay1.status).toBe(200);
+
+    // Mismo equipo en fecha distinta (2026-12-03) sí puede aprobarse
+    const approveDay3 = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'res-otro-dia', estado: 'Aprobada', equipoId: 'vr-01' }),
+      })
+    );
+    expect(approveDay3.status).toBe(200);
+    expect(state.reservaciones.find((r) => r.id === 'res-otro-dia')?.estado).toBe('Aprobada');
+  });
+
+  it('vence automáticamente reservaciones Aprobadas cuyo horario ya pasó al consultar y libera el equipo', async () => {
+    state.equipos[0].estado = 'Reservado';
+    state.reservaciones = [
+      {
+        id: 'res-vencida',
+        folio: 'RES-OLD-1',
+        tipo: 'equipo',
+        categoria_id: 'realidad-virtual',
+        equipo_id: 'vr-01',
+        codigo_plai_asignado: '5151000013-1',
+        usuario_keycloak_id: 'kc-usr-1',
+        usuario_nombre: 'Usuario Uno',
+        usuario_email: 'uno@plai.mx',
+        fecha_uso: '2026-11-15',
+        hora_inicio: '09:00',
+        hora_fin: '11:00',
+        actividad: 'No se presentó',
+        estado: 'Aprobada',
+      },
+    ];
+
+    const res = await GET();
+    expect(res.status).toBe(200);
+    expect(state.reservaciones[0].estado).toBe('Rechazada');
+    expect(state.equipos[0].estado).toBe('Disponible');
+  });
+
+  it('sincroniza el estado de cursos_agenda (Confirmado, Finalizado, Cancelado) al cambiar su reservación', async () => {
+    state.cursos_agenda.push({
+      id: 'CUR-20261205-SYNC01',
+      estado: 'En revisión',
+      fecha: '2026-12-05',
+      hora: '10:00 - 13:00',
+    });
+    state.reservaciones.push({
+      id: 'res-curso-sync',
+      folio: 'CUR-20261205-SYNC01',
+      tipo: 'curso',
+      categoria_id: 'realidad-virtual',
+      equipo_id: null,
+      codigo_plai_asignado: null,
+      usuario_keycloak_id: null,
+      usuario_nombre: 'Docente PLAi',
+      usuario_email: 'docente@plai.mx',
+      fecha_uso: '2026-12-05',
+      hora_inicio: '10:00',
+      hora_fin: '13:00',
+      actividad: '[CURSO / VISITA] Taller VR',
+      estado: 'Pendiente',
+    });
+
+    const approveRes = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'res-curso-sync', estado: 'Aprobada' }),
+      })
+    );
+    expect(approveRes.status).toBe(200);
+    expect(state.cursos_agenda[0].estado).toBe('Confirmado');
+
+    const completeRes = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'res-curso-sync', estado: 'Completada' }),
+      })
+    );
+    expect(completeRes.status).toBe(200);
+    expect(state.cursos_agenda[0].estado).toBe('Finalizado');
+
+    // Segundo curso rechazado -> Cancelado
+    state.cursos_agenda.push({
+      id: 'CUR-20261206-SYNC02',
+      estado: 'En revisión',
+      fecha: '2026-12-06',
+      hora: '10:00 - 13:00',
+    });
+    state.reservaciones.push({
+      id: 'res-curso-reject',
+      folio: 'CUR-20261206-SYNC02',
+      tipo: 'curso',
+      categoria_id: 'realidad-virtual',
+      equipo_id: null,
+      codigo_plai_asignado: null,
+      usuario_keycloak_id: null,
+      usuario_nombre: 'Docente Dos',
+      usuario_email: 'docente2@plai.mx',
+      fecha_uso: '2026-12-06',
+      hora_inicio: '10:00',
+      hora_fin: '13:00',
+      actividad: '[CURSO / VISITA] Taller VR 2',
+      estado: 'Pendiente',
+    });
+
+    const rejectRes = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'res-curso-reject', estado: 'Rechazada' }),
+      })
+    );
+    expect(rejectRes.status).toBe(200);
+    expect(state.cursos_agenda[1].estado).toBe('Cancelado');
+  });
+
+  it('impide con 409 aprobar dos solicitudes del mismo espacio físico en horarios que se traslapan', async () => {
+    state.reservaciones.push(
+      {
+        id: 'esp-a',
+        folio: 'ESP-A',
+        tipo: 'espacio',
+        categoria_id: 'computo-multimedia',
+        equipo_id: null,
+        codigo_plai_asignado: 'ESPACIO-AUDITORIO',
+        usuario_keycloak_id: 'kc-1',
+        usuario_nombre: 'Solicitante A',
+        usuario_email: 'a@plai.mx',
+        fecha_uso: '2026-12-04',
+        hora_inicio: '10:00',
+        hora_fin: '12:00',
+        actividad: '[ESPACIO: Auditorio Principal] Evento A',
+        estado: 'Pendiente',
+      },
+      {
+        id: 'esp-b',
+        folio: 'ESP-B',
+        tipo: 'espacio',
+        categoria_id: 'computo-multimedia',
+        equipo_id: null,
+        codigo_plai_asignado: 'ESPACIO-AUDITORIO',
+        usuario_keycloak_id: 'kc-2',
+        usuario_nombre: 'Solicitante B',
+        usuario_email: 'b@plai.mx',
+        fecha_uso: '2026-12-04',
+        hora_inicio: '11:00',
+        hora_fin: '13:00',
+        actividad: '[ESPACIO: Auditorio Principal] Evento B',
+        estado: 'Pendiente',
+      }
+    );
+
+    const approveA = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'esp-a', estado: 'Aprobada' }),
+      })
+    );
+    expect(approveA.status).toBe(200);
+
+    const approveBConflict = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'esp-b', estado: 'Aprobada' }),
+      })
+    );
+    expect(approveBConflict.status).toBe(409);
   });
 });

@@ -5,15 +5,19 @@ import * as nextAuth from 'next-auth';
 
 const mockCategoriesStore = new Map<string, Record<string, unknown>>();
 
-vi.mock('../../../lib/directus', () => ({
-  directus: {
-    getItems: vi.fn(async () => Array.from(mockCategoriesStore.values())),
-    upsertItem: vi.fn(async (_col: string, id: string, data: Record<string, unknown>) => {
-      mockCategoriesStore.set(id, { id, ...data });
-      return { id, ...data };
-    }),
-  },
-}));
+vi.mock('../../../lib/directus', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../lib/directus')>();
+  return {
+    ...actual,
+    directus: {
+      getItems: vi.fn(async () => Array.from(mockCategoriesStore.values())),
+      upsertItem: vi.fn(async (_col: string, id: string, data: Record<string, unknown>) => {
+        mockCategoriesStore.set(id, { id, ...data });
+        return { id, ...data };
+      }),
+    },
+  };
+});
 
 vi.mock('next-auth', () => ({
   getServerSession: vi.fn(),

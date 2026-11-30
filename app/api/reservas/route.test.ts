@@ -6,44 +6,53 @@ import { addDaysToYmd, getMexicoTodayYmd } from '../../../lib/dateMexico';
 import * as nextAuth from 'next-auth';
 
 let mockMaxReservationHours = 2;
+let mockEquiposStatus = 'Disponible';
+let mockExistingReservas: Array<Record<string, unknown>> = [];
 
-vi.mock('../../../lib/directus', () => ({
-  directus: {
-    getItemById: vi.fn(async (collection: string) => {
-      if (collection === 'configuracion') {
-        return {
-          id: 'general',
-          valor: {
-            maxReservationHours: mockMaxReservationHours,
-            maxAdvanceDays: 14,
-          },
-        };
-      }
-      return null;
-    }),
-    getItems: vi.fn(async (collection: string) => {
-      if (collection === 'equipos') {
-        return [
-          {
-            id: 'vr-01',
-            categoria_id: 'realidad-virtual',
-            nombre: 'Meta Quest 3',
-            marca: 'Meta',
-            modelo: 'Quest 3',
-            numero_serie: 'SN-001',
-            codigo_plai: '5151000013-1',
-            estado: 'Disponible',
-            ubicacion: 'Laboratorio VR',
-            especificaciones: ['512 GB'],
-            accesorios: ['2 Controladores Touch Plus'],
-          },
-        ];
-      }
-      return [];
-    }),
-    createItem: vi.fn(async (_col: string, data: Record<string, unknown>) => data),
-  },
-}));
+vi.mock('../../../lib/directus', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../lib/directus')>();
+  return {
+    ...actual,
+    directus: {
+      getItemById: vi.fn(async (collection: string) => {
+        if (collection === 'configuracion') {
+          return {
+            id: 'general',
+            valor: {
+              maxReservationHours: mockMaxReservationHours,
+              maxAdvanceDays: 14,
+            },
+          };
+        }
+        return null;
+      }),
+      getItems: vi.fn(async (collection: string) => {
+        if (collection === 'equipos') {
+          return [
+            {
+              id: 'vr-01',
+              categoria_id: 'realidad-virtual',
+              nombre: 'Meta Quest 3',
+              marca: 'Meta',
+              modelo: 'Quest 3',
+              numero_serie: 'SN-001',
+              codigo_plai: '5151000013-1',
+              estado: mockEquiposStatus,
+              ubicacion: 'Laboratorio VR',
+              especificaciones: ['512 GB'],
+              accesorios: ['2 Controladores Touch Plus'],
+            },
+          ];
+        }
+        if (collection === 'reservaciones') {
+          return [...mockExistingReservas];
+        }
+        return [];
+      }),
+      createItem: vi.fn(async (_col: string, data: Record<string, unknown>) => data),
+    },
+  };
+});
 
 vi.mock('next-auth', () => ({
   getServerSession: vi.fn(),
@@ -54,6 +63,8 @@ describe('POST /api/reservas Route Handler', () => {
 
   beforeEach(() => {
     mockMaxReservationHours = 2;
+    mockEquiposStatus = 'Disponible';
+    mockExistingReservas = [];
     vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
     vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     rateLimiter.reset();
@@ -251,5 +262,108 @@ describe('POST /api/reservas Route Handler', () => {
     const data = await blockedRes.json();
     expect(data.success).toBe(false);
     expect(data.error).toBe('Too Many Requests');
+  });
+
+  it('rechaza con 400 un deviceId inexistente o un equipo Fuera de servicio / No disponible', async () => {
+    const validDate = addDaysToYmd(getMexicoTodayYmd(), 2);
+
+    const unknownDeviceRes = await POST(
+      new NextRequest('http://localhost:3000/api/reservas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'equipo-inexistente-999',
+          userName: 'Laura Martinez',
+          date: validDate,
+          startTime: '10:00',
+          endTime: '11:00',
+          activity: 'Práctica VR',
+          acceptPrivacy: true,
+        }),
+      })
+    );
+    expect(unknownDeviceRes.status).toBe(400);
+
+    mockEquiposStatus = 'Fuera de servicio';
+    const outOfServiceRes = await POST(
+      new NextRequest('http://localhost:3000/api/reservas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'vr-01',
+          userName: 'Laura Martinez',
+          date: validDate,
+          startTime: '10:00',
+          endTime: '11:00',
+          activity: 'Práctica VR',
+          acceptPrivacy: true,
+        }),
+      })
+    );
+    expect(outOfServiceRes.status).toBe(400);
+  });
+
+  it('rechaza con 409 traslape de horario en el mismo equipo y no asigna usuarioId del admin al reservar por otro', async () => {
+    const validDate = addDaysToYmd(getMexicoTodayYmd(), 2);
+    mockExistingReservas = [
+      {
+        id: 'res-existente',
+        folio: 'RES-EXIST',
+        tipo: 'equipo',
+        equipo_id: 'vr-01',
+        fecha_uso: validDate,
+        hora_inicio: '10:00',
+        hora_fin: '12:00',
+        estado: 'Pendiente',
+      },
+    ];
+
+    const overlapRes = await POST(
+      new NextRequest('http://localhost:3000/api/reservas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'vr-01',
+          userName: 'Laura Martinez',
+          date: validDate,
+          startTime: '11:00',
+          endTime: '12:30',
+          activity: 'Práctica traslapada',
+          acceptPrivacy: true,
+        }),
+      })
+    );
+    expect(overlapRes.status).toBe(409);
+
+    // En otro horario sin traslape, un admin reservando a nombre de otro correo no guarda el sub del admin
+    getServerSessionMock.mockResolvedValueOnce({
+      user: {
+        id: 'kc-admin-sub-001',
+        name: 'Admin PLAi',
+        email: 'admin@plai.mx',
+        role: 'admin',
+      },
+    });
+
+    const onBehalfRes = await POST(
+      new NextRequest('http://localhost:3000/api/reservas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'vr-01',
+          userName: 'Alumno Invitado',
+          userEmail: 'invitado@alumno.udg.mx',
+          date: validDate,
+          startTime: '15:00',
+          endTime: '16:30',
+          activity: 'Práctica guiada',
+          acceptPrivacy: true,
+        }),
+      })
+    );
+    expect(onBehalfRes.status).toBe(201);
+    const json = await onBehalfRes.json();
+    expect(json.data.reserva.usuarioEmail).toBe('invitado@alumno.udg.mx');
+    expect(json.data.reserva.usuarioId).toBeUndefined();
   });
 });

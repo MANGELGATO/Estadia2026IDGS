@@ -30,10 +30,14 @@ describe('Logger Estructurado JSON (PLAi Standard Sec. 8)', () => {
     expect(process.stdout.write).toHaveBeenCalledTimes(1);
   });
 
-  it('sanitiza automáticamente campos sensibles como contraseñas y tokens', () => {
+  it('sanitiza contraseñas/tokens, enmascara correos (LFPDPPP) y no oculta llaves como pipeline u online', () => {
     const dirtyData = {
       user: 'admin@plai.mx',
+      userEmail: 'laura.martinez@plai.mx',
+      actor: 'coordinador@plai.mx',
       password: 'SuperSecretPassword123!',
+      pipeline: 'ci-build-main',
+      online: true,
       nested: {
         api_token: 'xyz987token',
         ine_document: 'INE_SCAN_SECRET.pdf',
@@ -42,8 +46,12 @@ describe('Logger Estructurado JSON (PLAi Standard Sec. 8)', () => {
     };
 
     const sanitized = sanitizeLogData(dirtyData) as Record<string, unknown>;
-    expect(sanitized.user).toBe('admin@plai.mx');
+    expect(sanitized.user).toBe('ad***@plai.mx');
+    expect(sanitized.userEmail).toBe('la***@plai.mx');
+    expect(sanitized.actor).toBe('co***@plai.mx');
     expect(sanitized.password).toBe('[REDACTED]');
+    expect(sanitized.pipeline).toBe('ci-build-main');
+    expect(sanitized.online).toBe(true);
 
     const nested = sanitized.nested as Record<string, unknown>;
     expect(nested.api_token).toBe('[REDACTED]');

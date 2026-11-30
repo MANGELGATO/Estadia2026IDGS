@@ -10,6 +10,7 @@ import {
   getAllowedReservationSelectOptions,
   reservationRequiresEquipment,
 } from '../../../lib/reservationState';
+import { getMexicoTodayYmd, isMexicoDateTimePast } from '../../../lib/dateMexico';
 
 const statusConfig: Record<string, { bg: string; color: string; label: string }> = {
   Pendiente:   { bg: 'rgba(245,158,11,0.12)',  color: '#D97706', label: 'Pendiente' },
@@ -99,20 +100,39 @@ export default function ReservacionesPage() {
   const normalizeCat = (s?: string) =>
     (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/-/g, ' ').trim();
 
-  // Ofrecer EXCLUSIVAMENTE dispositivos con estado 'Disponible' en la categoría
-  const getAvailableDevicesForCategory = (categoriaId?: string) => {
+  const toMins = (hhmm?: string) => {
+    const [h, m] = String(hhmm || '00:00').slice(0, 5).split(':').map(Number);
+    return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
+  };
+
+  const hasScheduleConflict = (equipoId: string, target?: ReservacionItem | null) => {
+    if (!target?.fechaUso) return false;
+    const startA = toMins(target.horaInicio);
+    const endA = toMins(target.horaFin);
+    return data.some((r) => {
+      if (r.id === target.id) return false;
+      if (r.equipoId !== equipoId) return false;
+      if (r.estado !== 'Aprobada' && r.estado !== 'En uso') return false;
+      if (r.fechaUso !== target.fechaUso) return false;
+      return startA < toMins(r.horaFin) && toMins(r.horaInicio) < endA;
+    });
+  };
+
+  // Ofrecer dispositivos operativos (Disponible o Reservado en otra fecha/hora) sin traslape en la fecha solicitada
+  const getAvailableDevicesForCategory = (categoriaId?: string, target?: ReservacionItem | null) => {
     if (!categoriaId) return [];
     const normCat = normalizeCat(categoriaId);
     return equipos.filter(eq => {
       const eqCat = normalizeCat(eq.category);
       const isSameCategory = eqCat.includes(normCat) || (normCat !== '' && normCat.includes(eqCat));
-      return isSameCategory && eq.status === 'Disponible';
+      const isOperative = eq.status === 'Disponible' || eq.status === 'Reservado';
+      return isSameCategory && isOperative && !hasScheduleConflict(eq.id, target);
     });
   };
 
   const handleOpenApproval = (item: ReservacionItem) => {
     setSelectedItem(item);
-    const available = getAvailableDevicesForCategory(item.categoriaId);
+    const available = getAvailableDevicesForCategory(item.categoriaId, item);
     if (available.length > 0) {
       const preferred =
         available.find(eq => eq.id === item.equipoId || eq.inventoryNumber === item.codigoPlaiAsignado) ||
@@ -378,12 +398,22 @@ export default function ReservacionesPage() {
     {
       key: 'fechaUso',
       label: 'Fecha y Horario',
-      render: (v: string, item: ReservacionItem) => (
-        <div>
-          <div className="font-mono text-xs font-semibold text-navy">{v || item.fechaUso || ''}</div>
-          <div className="text-xs text-plai-muted">{item.horaInicio || '10:00'} – {item.horaFin || '12:00'}</div>
-        </div>
-      ),
+      render: (v: string, item: ReservacionItem) => {
+        const isOverdue =
+          (item.estado === 'Pendiente' || item.estado === 'Aprobada') &&
+          isMexicoDateTimePast(item.fechaUso, item.horaFin);
+        return (
+          <div>
+            <div className="font-mono text-xs font-semibold text-navy">{v || item.fechaUso || ''}</div>
+            <div className="text-xs text-plai-muted">{item.horaInicio || '10:00'} – {item.horaFin || '12:00'}</div>
+            {isOverdue && (
+              <span className="mt-0.5 inline-block rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                Horario vencido
+              </span>
+            )}
+          </div>
+        );
+      },
     },
     {
       key: 'actividad',
@@ -560,7 +590,7 @@ export default function ReservacionesPage() {
                 <label className="text-xs font-bold uppercase tracking-wider text-navy">
                   Dispositivo asignado (Detectados disponibles para el día y hora)
                 </label>
-                {getAvailableDevicesForCategory(selectedItem.categoriaId).length > 0 ? (
+                {getAvailableDevicesForCategory(selectedItem.categoriaId, selectedItem).length > 0 ? (
                   <select
                     className="w-full rounded-lg border border-gray-300 bg-white px-3.5 py-2.5 text-sm text-gray-800 transition-all focus:border-plai focus:outline-none focus:ring-2 focus:ring-plai/20"
                     value={assigningDevice?.id || ''}
@@ -573,7 +603,7 @@ export default function ReservacionesPage() {
                     }}
                     required
                   >
-                    {getAvailableDevicesForCategory(selectedItem.categoriaId).map(eq => (
+                    {getAvailableDevicesForCategory(selectedItem.categoriaId, selectedItem).map(eq => (
                       <option key={eq.id} value={eq.id}>
                         {eq.name} (Código: {eq.inventoryNumber}) - {eq.brand} {eq.model}
                       </option>
@@ -707,6 +737,7 @@ export default function ReservacionesPage() {
                   name="fechaUso"
                   className="w-full rounded-lg border border-gray-300 px-3.5 py-2 text-sm text-gray-800"
                   defaultValue={selectedItem.fechaUso}
+                  min={getMexicoTodayYmd()}
                   required
                 />
               </div>

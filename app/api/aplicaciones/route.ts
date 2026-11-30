@@ -4,6 +4,7 @@ import {
   insertAplicacionInDB,
   deleteAplicacionInDB,
 } from '../../../lib/db';
+import { DirectusError } from '../../../lib/directus';
 import { AppItem } from '../../../lib/mockData';
 import { requireSession } from '../../../lib/authGuard';
 import { logger } from '../../../lib/logger';
@@ -21,6 +22,12 @@ export async function GET() {
       total: apps.length,
     });
   } catch (error) {
+    if (error instanceof DirectusError && error.status === 503) {
+      return NextResponse.json(
+        { success: false, message: 'El servicio de catálogo de aplicaciones no está disponible temporalmente.' },
+        { status: 503 }
+      );
+    }
     logger.error('Error al obtener aplicaciones', { path: '/api/aplicaciones' }, error);
     return NextResponse.json(
       { success: false, message: 'Error interno al consultar aplicaciones' },
@@ -81,6 +88,12 @@ export async function POST(req: NextRequest) {
       { status: 201 }
     );
   } catch (error) {
+    if (error instanceof DirectusError && error.status === 503) {
+      return NextResponse.json(
+        { success: false, message: 'El servicio de catálogo de aplicaciones no está disponible temporalmente.' },
+        { status: 503 }
+      );
+    }
     logger.error('Error al guardar aplicación', { path: '/api/aplicaciones' }, error);
     return NextResponse.json(
       { success: false, message: 'Error al persistir aplicación' },
@@ -112,6 +125,12 @@ export async function DELETE(req: NextRequest) {
       message: 'Aplicación eliminada de Directus',
     });
   } catch (error) {
+    if (error instanceof DirectusError && error.status === 503) {
+      return NextResponse.json(
+        { success: false, message: 'El servicio de catálogo de aplicaciones no está disponible temporalmente.' },
+        { status: 503 }
+      );
+    }
     logger.error('Error al eliminar aplicación', { path: '/api/aplicaciones' }, error);
     return NextResponse.json(
       { success: false, message: 'Error interno al eliminar aplicación' },

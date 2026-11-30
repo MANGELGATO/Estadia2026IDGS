@@ -3,14 +3,17 @@ import { NextRequest, NextResponse } from 'next/server';
 import { reservationSchema } from '../../../lib/validations/schemas';
 import { logger } from '../../../lib/logger';
 import {
+  findOverlappingEquipmentReservationInDB,
   getEquiposFromDB,
   getSystemConfigFromDB,
   insertReservacionInDB,
+  resolveTitularUsuarioIdInDB,
   ReservacionItem,
 } from '../../../lib/db';
+import { DirectusError } from '../../../lib/directus';
 import { requireSession, isStaffRole } from '../../../lib/authGuard';
 import { generateEntityId, generateFolio } from '../../../lib/folio';
-import { addDaysToYmd, getMexicoTodayYmd } from '../../../lib/dateMexico';
+import { addDaysToYmd, getMexicoNowHm, getMexicoTodayYmd } from '../../../lib/dateMexico';
 import {
   checkRateLimit,
   getClientIp,
@@ -80,6 +83,19 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (parsed.data.date === todayMexico && parsed.data.startTime < getMexicoNowHm()) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: 'No es posible registrar reservaciones en una hora que ya transcurrió el día de hoy.',
+          errors: {
+            startTime: ['Selecciona una hora de inicio igual o posterior a la hora actual.'],
+          },
+        },
+        { status: 400 }
+      );
+    }
+
     const maxAdvanceDays = Math.max(1, Number(sysConfig.maxAdvanceDays || 14));
     const maxAllowedDate = addDaysToYmd(todayMexico, maxAdvanceDays);
     if (parsed.data.date > maxAllowedDate) {
@@ -116,6 +132,57 @@ export async function POST(req: NextRequest) {
     const allEquipos = await getEquiposFromDB();
     const device = allEquipos.find((e) => e.id === String(parsed.data.deviceId));
 
+    if (!device) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: 'El equipo solicitado no existe en el inventario.',
+          errors: {
+            deviceId: ['El equipo solicitado no existe en el inventario.'],
+          },
+        },
+        { status: 400 }
+      );
+    }
+
+    if (
+      device.status === 'Fuera de servicio' ||
+      device.status === 'No disponible' ||
+      device.status === 'En mantenimiento'
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: `El equipo "${device.name}" se encuentra actualmente "${device.status}" y no está disponible para reservaciones.`,
+          errors: {
+            deviceId: [`El equipo se encuentra "${device.status}" y no admite reservaciones.`],
+          },
+        },
+        { status: 400 }
+      );
+    }
+
+    const overlapping = await findOverlappingEquipmentReservationInDB({
+      equipoId: device.id,
+      fechaUso: parsed.data.date,
+      horaInicio: parsed.data.startTime,
+      horaFin: parsed.data.endTime,
+      includePending: true,
+    });
+
+    if (overlapping) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: `El equipo "${device.name}" ya cuenta con otra reservación registrada en esa fecha y horario (${String(overlapping.hora_inicio).slice(0, 5)} a ${String(overlapping.hora_fin).slice(0, 5)}).`,
+          errors: {
+            startTime: ['Ya existe una reservación para este equipo en el horario seleccionado.'],
+          },
+        },
+        { status: 409 }
+      );
+    }
+
     const categorySlugMap: Record<string, string> = {
       'Realidad Virtual': 'realidad-virtual',
       Robótica: 'robotica',
@@ -123,26 +190,25 @@ export async function POST(req: NextRequest) {
       Drones: 'drones',
       'Fabricación digital': 'fabricacion-digital',
     };
-    const catSlug = device
-      ? categorySlugMap[device.category] || 'realidad-virtual'
-      : 'realidad-virtual';
+    const catSlug = categorySlugMap[device.category] || 'realidad-virtual';
 
     const id = generateEntityId('res');
     const folio = generateFolio('RES');
 
-    // Vincular correo e ID del usuario autenticado (evita suplantación por usuarios estándar)
+    // Vincular correo e ID del titular real (si un admin reserva por otro usuario, no hereda el sub del admin)
     const authoritativeEmail = isStaffRole(auth.user.role)
       ? parsed.data.userEmail || auth.user.email
       : auth.user.email;
+    const titularUsuarioId = await resolveTitularUsuarioIdInDB(authoritativeEmail, auth.user);
 
     const newReserva: ReservacionItem = {
       id,
       folio,
       tipo: 'equipo',
       categoriaId: catSlug,
-      equipoId: device ? device.id : undefined,
-      codigoPlaiAsignado: device?.inventoryNumber,
-      usuarioId: auth.user.id || undefined,
+      equipoId: device.id,
+      codigoPlaiAsignado: device.inventoryNumber,
+      usuarioId: titularUsuarioId,
       usuarioNombre: parsed.data.userName || auth.user.name,
       usuarioEmail: authoritativeEmail,
       usuarioInstitucion: parsed.data.userInstitution || 'Comunidad PLAi',
@@ -154,13 +220,13 @@ export async function POST(req: NextRequest) {
       accesoriosIncluidos:
         parsed.data.accessories && parsed.data.accessories.length > 0
           ? parsed.data.accessories.join(', ')
-          : device?.accessories
+          : device.accessories
           ? device.accessories.join(', ')
           : 'Equipo base con accesorios originales',
       condicionSalida: 'Excelente',
       observacionesAdmin:
         parsed.data.notes ||
-        `Solicitud para ${device ? `${device.name} (${device.inventoryNumber})` : 'equipo'} enviada desde el portal institucional.`,
+        `Solicitud para ${device.name} (${device.inventoryNumber}) enviada desde el portal institucional.`,
     };
 
     await insertReservacionInDB(newReserva);
@@ -189,6 +255,12 @@ export async function POST(req: NextRequest) {
       { status: 201 }
     );
   } catch (error) {
+    if (error instanceof DirectusError && error.status === 503) {
+      return NextResponse.json(
+        { success: false, message: 'El servicio de reservaciones no está disponible temporalmente.' },
+        { status: 503 }
+      );
+    }
     logger.error('Error al procesar la reservación', { reqId, path: '/api/reservas' }, error);
     return NextResponse.json(
       { success: false, message: 'Error interno al procesar la solicitud de reservación.' },

@@ -64,6 +64,23 @@ export default function InventarioPage() {
   const [editingItem, setEditingItem] = useState<DeviceItem | null>(null);
   const [deletingEquipment, setDeletingEquipment] = useState<DeviceItem | null>(null);
   const [imagePreview, setImagePreview] = useState<string>('');
+  const [pendingUploadedUrls, setPendingUploadedUrls] = useState<string[]>([]);
+
+  const cleanupTempUploads = (urls: string[]) => {
+    for (const url of urls) {
+      if (url.startsWith('/api/media/')) {
+        fetch(url, { method: 'DELETE' }).catch(() => {});
+      }
+    }
+  };
+
+  const handleCloseModal = () => {
+    if (pendingUploadedUrls.length > 0) {
+      cleanupTempUploads(pendingUploadedUrls);
+      setPendingUploadedUrls([]);
+    }
+    setIsModalOpen(false);
+  };
 
   // Historial de uso y bitácora institucional
   const [historyList, setHistoryList] = useState<UsageHistoryItem[]>(mockUsageHistory);
@@ -214,12 +231,14 @@ export default function InventarioPage() {
   const handleAdd = () => {
     setEditingItem(null);
     setImagePreview('');
+    setPendingUploadedUrls([]);
     setIsModalOpen(true);
   };
 
   const handleEdit = (item: DeviceItem) => {
     setEditingItem(item);
     setImagePreview(item.imageUrl || '');
+    setPendingUploadedUrls([]);
     setIsModalOpen(true);
   };
 
@@ -239,7 +258,9 @@ export default function InventarioPage() {
       });
       const json = await res.json().catch(() => ({}));
       if (res.ok && json.success && json.data?.url) {
-        setImagePreview(json.data.url);
+        const uploadedUrl = String(json.data.url);
+        setPendingUploadedUrls((prev) => [...prev, uploadedUrl]);
+        setImagePreview(uploadedUrl);
       } else {
         alert(json.message || 'No fue posible subir la imagen al servidor.');
       }
@@ -302,6 +323,10 @@ export default function InventarioPage() {
       }
 
       const savedItem: DeviceItem = json.data;
+      if (pendingUploadedUrls.length > 0) {
+        cleanupTempUploads(pendingUploadedUrls.filter((u) => u !== savedItem.imageUrl));
+        setPendingUploadedUrls([]);
+      }
       if (editingItem) {
         setData(data.map(d => d.id === editingItem.id ? savedItem : d));
       } else {
@@ -317,7 +342,7 @@ export default function InventarioPage() {
   const modalElement = isModalOpen && mounted ? (
     <div 
       className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 p-3 sm:p-5 backdrop-blur-sm"
-      onClick={() => setIsModalOpen(false)}
+      onClick={handleCloseModal}
       role="dialog"
       aria-modal="true"
     >
@@ -338,7 +363,7 @@ export default function InventarioPage() {
           <button 
             type="button" 
             className="rounded-full p-1.5 text-gray-500 hover:bg-gray-200 hover:text-navy"
-            onClick={() => setIsModalOpen(false)}
+            onClick={handleCloseModal}
             aria-label="Cerrar modal"
           >
             <RiCloseLine size={22} />
@@ -619,7 +644,7 @@ export default function InventarioPage() {
             <button 
               type="button" 
               className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 transition-colors hover:bg-gray-100" 
-              onClick={() => setIsModalOpen(false)}
+              onClick={handleCloseModal}
             >
               Cancelar
             </button>

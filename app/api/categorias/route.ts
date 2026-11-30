@@ -4,6 +4,7 @@ import {
   getCategoryConfig,
   updateCategoryConfig,
 } from '../../../lib/categoriesConfig';
+import { DirectusError } from '../../../lib/directus';
 import { requireSession } from '../../../lib/authGuard';
 import { logger } from '../../../lib/logger';
 import { categoryUpdateSchema } from '../../../lib/validations/schemas';
@@ -35,6 +36,12 @@ export async function GET(req: NextRequest) {
       categories,
     });
   } catch (error) {
+    if (error instanceof DirectusError && error.status === 503) {
+      return NextResponse.json(
+        { success: false, message: 'El servicio de categorías no está disponible temporalmente.' },
+        { status: 503 }
+      );
+    }
     logger.error('Error al consultar configuración de categorías', { path: '/api/categorias' }, error);
     return NextResponse.json(
       { success: false, message: 'Error interno al consultar categorías' },
@@ -87,6 +94,12 @@ export async function POST(req: NextRequest) {
       category: updated,
     });
   } catch (error) {
+    if (error instanceof DirectusError && error.status === 503) {
+      return NextResponse.json(
+        { success: false, message: 'El servicio de categorías no está disponible temporalmente.' },
+        { status: 503 }
+      );
+    }
     logger.error('Error al actualizar configuración de categoría', { path: '/api/categorias' }, error);
     return NextResponse.json(
       { success: false, message: 'Error interno al actualizar la categoría' },

@@ -7,20 +7,28 @@ import * as nextAuth from 'next-auth';
 
 const createdRows: Record<string, unknown>[] = [];
 
-vi.mock('../../../lib/directus', () => ({
-  directus: {
-    getItemById: vi.fn(async (collection: string) => {
-      if (collection === 'configuracion') {
-        return { id: 'general', valor: { maxReservationHours: 2, maxAdvanceDays: 14 } };
-      }
-      return null;
-    }),
-    createItem: vi.fn(async (_col: string, data: Record<string, unknown>) => {
-      createdRows.push(data);
-      return data;
-    }),
-  },
-}));
+vi.mock('../../../lib/directus', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../lib/directus')>();
+  return {
+    ...actual,
+    directus: {
+      getItemById: vi.fn(async (collection: string) => {
+        if (collection === 'configuracion') {
+          return { id: 'general', valor: { maxReservationHours: 2, maxAdvanceDays: 14 } };
+        }
+        return null;
+      }),
+      getItems: vi.fn(async (collection: string) => {
+        if (collection === 'reservaciones') return [...createdRows];
+        return [];
+      }),
+      createItem: vi.fn(async (_col: string, data: Record<string, unknown>) => {
+        createdRows.push(data);
+        return data;
+      }),
+    },
+  };
+});
 
 vi.mock('next-auth', () => ({
   getServerSession: vi.fn(),

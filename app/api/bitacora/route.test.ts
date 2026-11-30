@@ -54,9 +54,12 @@ const state = {
   failNextBitacoraCreate: false,
 };
 
-vi.mock('../../../lib/directus', () => ({
-  directus: {
-    getItemById: vi.fn(async (collection: string, id: string) => {
+vi.mock('../../../lib/directus', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../lib/directus')>();
+  return {
+    ...actual,
+    directus: {
+      getItemById: vi.fn(async (collection: string, id: string) => {
       if (collection === 'bitacora_uso') return state.bitacora_uso.find((b) => b.id === id) ?? null;
       if (collection === 'equipos') return state.equipos.find((e) => e.id === id) ?? null;
       if (collection === 'reservaciones') return state.reservaciones.find((r) => r.id === id) ?? null;
@@ -155,8 +158,9 @@ vi.mock('../../../lib/directus', () => ({
       }
       return data;
     }),
-  },
-}));
+    },
+  };
+});
 
 vi.mock('next-auth', () => ({
   getServerSession: vi.fn(),
@@ -315,6 +319,34 @@ describe('/api/bitacora — Entregas y devoluciones seguras', () => {
       expect(ret.status).toBe(200);
       expect(state.bitacora_uso[0].estado_prestamo).toBe('Devuelto');
       expect(state.equipos[0].estado).toBe('En mantenimiento');
+    });
+
+    it('no duplica la incidencia al devolver con incidenciaGenerada=true si el equipo ya tenía una falla abierta', async () => {
+      state.incidencias = [
+        {
+          id: 'inc-previa-1',
+          equipo_id: 'vr-01',
+          estado: 'Reportada',
+        },
+      ];
+
+      const ret = await PUT(
+        new NextRequest('http://localhost:3000/api/bitacora', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: 'bit-1',
+            fechaDevolucionReal: '2026-12-01T18:00',
+            condicionDevolucion: 'Dañado',
+            incidenciaGenerada: true,
+            descripcionIncidencia: 'Misma falla reportada durante el préstamo',
+          }),
+        })
+      );
+
+      expect(ret.status).toBe(200);
+      expect(state.equipos[0].estado).toBe('En mantenimiento');
+      expect(state.incidencias).toHaveLength(1);
     });
   });
 

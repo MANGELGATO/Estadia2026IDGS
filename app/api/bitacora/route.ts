@@ -4,12 +4,14 @@ import {
   insertBitacoraEntregaInDB,
   updateBitacoraDevolucionInDB,
   getEquipoByCodigoPLAi,
+  hasOpenIncidenciasForEquipoInDB,
   insertIncidenciaInDB,
   EntityNotFoundError,
   EquipoStateConflictError,
   BitacoraItem,
   IncidenciaItem,
 } from '../../../lib/db';
+import { DirectusError } from '../../../lib/directus';
 import { requireSession } from '../../../lib/authGuard';
 import { logger } from '../../../lib/logger';
 import { generateEntityId, generateFolio } from '../../../lib/folio';
@@ -32,6 +34,12 @@ export async function GET() {
       total: logs.length,
     });
   } catch (error) {
+    if (error instanceof DirectusError && error.status === 503) {
+      return NextResponse.json(
+        { success: false, message: 'El servicio de bitácora no está disponible temporalmente.' },
+        { status: 503 }
+      );
+    }
     logger.error('Error al obtener bitácora de uso', { path: '/api/bitacora' }, error);
     return NextResponse.json(
       { success: false, message: 'Error interno al consultar bitácora de uso' },
@@ -119,6 +127,12 @@ export async function POST(req: NextRequest) {
         { status: 409 }
       );
     }
+    if (error instanceof DirectusError && error.status === 503) {
+      return NextResponse.json(
+        { success: false, message: 'El servicio de bitácora no está disponible temporalmente.' },
+        { status: 503 }
+      );
+    }
     logger.error('Error al registrar entrega en bitácora', { path: '/api/bitacora' }, error);
     return NextResponse.json(
       { success: false, message: 'Error interno al registrar la entrega' },
@@ -173,28 +187,35 @@ export async function PUT(req: NextRequest) {
     }
 
     if (incidenciaGenerada) {
-      const incidencia: IncidenciaItem = {
-        id: generateEntityId('inc'),
-        folio: generateFolio('INC'),
-        equipoId: closedLog.equipoId,
-        codigoPlai: closedLog.codigoPlai,
-        equipoNombre: closedLog.equipoNombre,
-        origen: 'Devolución de Préstamo',
-        tipoFalla: 'Daño Físico',
-        severidad: 'Media',
-        descripcion:
-          descripcionIncidencia ||
-          observacionesDevolucion ||
-          'Incidencia detectada durante la revisión de retorno del dispositivo.',
-        estado: 'Reportada',
-        tecnicoResponsable: auth.user.name,
-        fechaReporte: fechaDevolucionReal,
-      };
-      await insertIncidenciaInDB(incidencia);
-      logger.info('Incidencia automática generada desde bitácora de devolución', {
-        folio: incidencia.folio,
-        actor: auth.user.email,
-      });
+      // Evita duplicar la incidencia si el equipo ya tenía una falla abierta reportada antes de la devolución
+      const alreadyHasOpenIncidencia = closedLog.equipoId
+        ? await hasOpenIncidenciasForEquipoInDB(closedLog.equipoId)
+        : false;
+
+      if (!alreadyHasOpenIncidencia) {
+        const incidencia: IncidenciaItem = {
+          id: generateEntityId('inc'),
+          folio: generateFolio('INC'),
+          equipoId: closedLog.equipoId,
+          codigoPlai: closedLog.codigoPlai,
+          equipoNombre: closedLog.equipoNombre,
+          origen: 'Devolución de Préstamo',
+          tipoFalla: 'Daño Físico',
+          severidad: 'Media',
+          descripcion:
+            descripcionIncidencia ||
+            observacionesDevolucion ||
+            'Incidencia detectada durante la revisión de retorno del dispositivo.',
+          estado: 'Reportada',
+          tecnicoResponsable: auth.user.name,
+          fechaReporte: fechaDevolucionReal,
+        };
+        await insertIncidenciaInDB(incidencia);
+        logger.info('Incidencia automática generada desde bitácora de devolución', {
+          folio: incidencia.folio,
+          actor: auth.user.email,
+        });
+      }
     }
 
     return NextResponse.json({
@@ -207,6 +228,12 @@ export async function PUT(req: NextRequest) {
       return NextResponse.json(
         { success: false, message: error.message },
         { status: 409 }
+      );
+    }
+    if (error instanceof DirectusError && error.status === 503) {
+      return NextResponse.json(
+        { success: false, message: 'El servicio de bitácora no está disponible temporalmente.' },
+        { status: 503 }
       );
     }
     logger.error('Error al registrar devolución en bitácora', { path: '/api/bitacora' }, error);

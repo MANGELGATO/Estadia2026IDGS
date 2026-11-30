@@ -40,12 +40,25 @@ const mockCursos = [
   },
 ];
 
-vi.mock('../../../lib/directus', () => ({
-  directus: {
-    getItems: vi.fn(async () => mockCursos),
-    createItem: vi.fn(async (_col: string, data: Record<string, unknown>) => data),
-  },
-}));
+vi.mock('../../../lib/directus', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../lib/directus')>();
+  return {
+    ...actual,
+    directus: {
+      getItemById: vi.fn(async (collection: string) => {
+        if (collection === 'configuracion') {
+          return { id: 'general', valor: { maxReservationHours: 2, maxAdvanceDays: 14 } };
+        }
+        return null;
+      }),
+      getItems: vi.fn(async (collection: string) => {
+        if (collection === 'cursos_agenda') return mockCursos;
+        return [];
+      }),
+      createItem: vi.fn(async (_col: string, data: Record<string, unknown>) => data),
+    },
+  };
+});
 
 vi.mock('next-auth', () => ({
   getServerSession: vi.fn(),
@@ -135,5 +148,22 @@ describe('/api/cursos API Endpoint (privacidad PII y validación Zod)', () => {
     expect(res.status).toBe(201);
     const json = await res.json();
     expect(json.data.id).toMatch(/^CUR-\d{8}-[0-9A-F]{8}$/);
+
+    // Exceder maxAdvanceDays (14 días) -> 400
+    const tooFarDate = addDaysToYmd(getMexicoTodayYmd(), 30);
+    const tooFarRes = await POST(
+      new NextRequest('http://localhost:3000/api/cursos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          solicitanteNombre: 'Usuario Actual',
+          fecha: tooFarDate,
+          titulo: 'Taller de VR lejano',
+          asistentes: 12,
+          acceptPrivacy: true,
+        }),
+      })
+    );
+    expect(tooFarRes.status).toBe(400);
   });
 });

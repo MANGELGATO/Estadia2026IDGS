@@ -405,7 +405,7 @@ const COLLECTIONS = [
         meta: {
           interface: 'select-dropdown',
           required: true,
-          options: dropdownChoices(['Confirmado', 'En revisión', 'Finalizado']),
+          options: dropdownChoices(['Confirmado', 'En revisión', 'Finalizado', 'Cancelado']),
         },
       },
       { field: 'icon', type: 'string', schema: { max_length: 20, default_value: '🎓' }, meta: { interface: 'input' } },

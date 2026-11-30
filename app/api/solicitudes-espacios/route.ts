@@ -3,13 +3,16 @@ import { NextRequest, NextResponse } from 'next/server';
 import { spaceRequestSchema } from '../../../lib/validations/schemas';
 import { logger } from '../../../lib/logger';
 import {
+  findOverlappingSpaceReservationInDB,
   getSystemConfigFromDB,
   insertReservacionInDB,
+  resolveTitularUsuarioIdInDB,
   ReservacionItem,
 } from '../../../lib/db';
+import { DirectusError } from '../../../lib/directus';
 import { requireSession, isStaffRole } from '../../../lib/authGuard';
 import { generateEntityId, generateFolio } from '../../../lib/folio';
-import { addDaysToYmd, getMexicoTodayYmd } from '../../../lib/dateMexico';
+import { addDaysToYmd, getMexicoNowHm, getMexicoTodayYmd } from '../../../lib/dateMexico';
 import {
   checkRateLimit,
   getClientIp,
@@ -80,6 +83,19 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (parsed.data.fecha === todayMexico && parsed.data.hora < getMexicoNowHm()) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: 'No es posible solicitar un espacio en una hora que ya transcurrió el día de hoy.',
+          errors: {
+            hora: ['Selecciona una hora igual o posterior a la hora actual.'],
+          },
+        },
+        { status: 400 }
+      );
+    }
+
     const maxAdvanceDays = Math.max(1, Number(sysConfig.maxAdvanceDays || 14));
     const maxAllowedDate = addDaysToYmd(todayMexico, maxAdvanceDays);
     if (parsed.data.fecha > maxAllowedDate) {
@@ -127,18 +143,40 @@ export async function POST(req: NextRequest) {
     const endH = Math.floor(endMinutes / 60);
     const endM = endMinutes % 60;
     const horaFin = `${String(endH).padStart(2, '0')}:${String(endM).padStart(2, '0')}`;
+    const spaceKey = `ESPACIO-${parsed.data.espacioId.toUpperCase()}`;
+
+    const overlappingSpace = await findOverlappingSpaceReservationInDB({
+      spaceKey,
+      fechaUso: parsed.data.fecha,
+      horaInicio: parsed.data.hora,
+      horaFin,
+    });
+
+    if (overlappingSpace) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: `El espacio "${espacioNombre}" ya se encuentra reservado en esa fecha y horario (${String(overlappingSpace.hora_inicio).slice(0, 5)} a ${String(overlappingSpace.hora_fin).slice(0, 5)}).`,
+          errors: {
+            hora: ['El espacio ya cuenta con una reservación aprobada en ese horario.'],
+          },
+        },
+        { status: 409 }
+      );
+    }
 
     const authoritativeEmail = isStaffRole(auth.user.role)
       ? parsed.data.email
       : auth.user.email;
+    const titularUsuarioId = await resolveTitularUsuarioIdInDB(authoritativeEmail, auth.user);
 
     const nuevaReservaEspacio: ReservacionItem = {
       id: generateEntityId('esp'),
       folio,
       tipo: 'espacio',
       categoriaId: catSlug,
-      codigoPlaiAsignado: `ESPACIO-${parsed.data.espacioId.toUpperCase()}`,
-      usuarioId: auth.user.id || undefined,
+      codigoPlaiAsignado: spaceKey,
+      usuarioId: titularUsuarioId,
       usuarioNombre: parsed.data.nombreSolicitante,
       usuarioEmail: authoritativeEmail,
       usuarioTelefono: parsed.data.telefono || undefined,
@@ -177,6 +215,12 @@ export async function POST(req: NextRequest) {
       { status: 201 }
     );
   } catch (error) {
+    if (error instanceof DirectusError && error.status === 503) {
+      return NextResponse.json(
+        { success: false, message: 'El servicio de solicitudes de espacio no está disponible temporalmente.' },
+        { status: 503 }
+      );
+    }
     logger.error(
       'Error al procesar solicitud de espacio',
       { reqId, path: '/api/solicitudes-espacios' },

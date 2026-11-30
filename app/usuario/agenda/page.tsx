@@ -12,6 +12,16 @@ import {
 } from 'react-icons/ri';
 import type { CursoAgendaItem } from '../../../lib/db';
 
+const CURSO_ESTADO_STYLE: Record<
+  CursoAgendaItem['estado'],
+  { bg: string; color: string; label: string }
+> = {
+  Confirmado: { bg: 'rgba(16,185,129,0.12)', color: '#059669', label: 'Confirmado' },
+  'En revisión': { bg: 'rgba(245,158,11,0.12)', color: '#D97706', label: 'En revisión' },
+  Finalizado: { bg: 'rgba(107,114,128,0.12)', color: '#4B5563', label: 'Finalizado' },
+  Cancelado: { bg: 'rgba(239,68,68,0.12)', color: '#DC2626', label: 'Cancelado' },
+};
+
 export default function AgendaPage() {
   const [selectedCurso, setSelectedCurso] = useState<CursoAgendaItem | null>(null);
   const [cursos, setCursos] = useState<CursoAgendaItem[]>([]);
@@ -60,9 +70,20 @@ export default function AgendaPage() {
                   <h3 className="font-heading text-lg font-bold text-navy">{curso.titulo}</h3>
                   <span className="text-xs text-plai-muted">{curso.tipo}</span>
                 </div>
-                <span className="rounded-full bg-blue-50 px-3 py-1 font-heading text-xs font-bold text-blue-700">
-                  {curso.fecha}
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className="rounded-full px-3 py-1 font-heading text-xs font-bold"
+                    style={{
+                      backgroundColor: (CURSO_ESTADO_STYLE[curso.estado] || CURSO_ESTADO_STYLE['En revisión']).bg,
+                      color: (CURSO_ESTADO_STYLE[curso.estado] || CURSO_ESTADO_STYLE['En revisión']).color,
+                    }}
+                  >
+                    {(CURSO_ESTADO_STYLE[curso.estado] || CURSO_ESTADO_STYLE['En revisión']).label}
+                  </span>
+                  <span className="rounded-full bg-blue-50 px-3 py-1 font-heading text-xs font-bold text-blue-700">
+                    {curso.fecha}
+                  </span>
+                </div>
               </div>
               
               <div className="grid grid-cols-1 gap-2 rounded-xl border border-black/[0.04] bg-[#F4F6F9] p-3 text-xs text-plai-gray sm:grid-cols-3">

@@ -1,6 +1,6 @@
 import { directus } from './directus';
 import { generateEntityId } from './folio';
-import { mexicoLocalToUtcIso } from './dateMexico';
+import { isMexicoDateTimePast, mexicoLocalToUtcIso } from './dateMexico';
 import { extractMediaFileId, deleteDirectusMediaFile } from './directusMedia';
 import {
   normalizeReservacionTipo,
@@ -99,12 +99,112 @@ function toIsoTimestamp(val: string | Date | null | undefined): string {
 
 const VALID_EQUIPO_TRANSITIONS: Record<DeviceItem['status'], DeviceItem['status'][]> = {
   Disponible: ['Reservado', 'En uso', 'En mantenimiento', 'Fuera de servicio', 'No disponible'],
-  Reservado: ['En uso', 'Disponible', 'En mantenimiento'],
-  'En uso': ['Disponible', 'En mantenimiento'],
+  Reservado: ['Reservado', 'En uso', 'Disponible', 'En mantenimiento'],
+  'En uso': ['Disponible', 'Reservado', 'En mantenimiento'],
   'En mantenimiento': ['Disponible', 'Fuera de servicio', 'No disponible'],
   'Fuera de servicio': ['En mantenimiento', 'Disponible', 'No disponible'],
   'No disponible': ['Disponible', 'En mantenimiento', 'Fuera de servicio'],
 };
+
+function hhmmToMinutes(val?: string | null): number {
+  const [h, m] = String(val || '00:00')
+    .slice(0, 5)
+    .split(':')
+    .map(Number);
+  return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
+}
+
+/**
+ * Determina si dos intervalos `[startA, endA)` y `[startB, endB)` en el mismo día se traslapan.
+ */
+export function timeRangesOverlap(
+  startA: string,
+  endA: string,
+  startB: string,
+  endB: string
+): boolean {
+  return hhmmToMinutes(startA) < hhmmToMinutes(endB) && hhmmToMinutes(startB) < hhmmToMinutes(endA);
+}
+
+function extractSpaceKey(r: {
+  codigo_plai_asignado?: string | null;
+  actividad?: string | null;
+}): string {
+  const code = (r.codigo_plai_asignado || '').trim().toUpperCase();
+  if (code) return code;
+  const match = /\[ESPACIO:\s*([^\]]+)\]/i.exec(r.actividad || '');
+  return match ? match[1].trim().toUpperCase() : '';
+}
+
+/**
+ * Busca si un equipo ya tiene otra reservación en la misma fecha cuyo horario se traslape.
+ * - Al crear una solicitud (`includePending: true`) evita acumular solicitudes repetidas en el mismo horario.
+ * - Al aprobar o poner en uso (`includePending: false`) impide doble asignación del mismo equipo en el mismo bloque horario,
+ *   pero permite aprobar reservaciones del mismo equipo en otras fechas u horarios que no se traslapen.
+ */
+export async function findOverlappingEquipmentReservationInDB(params: {
+  equipoId: string;
+  fechaUso: string;
+  horaInicio: string;
+  horaFin: string;
+  includePending?: boolean;
+  excludeReservaId?: string;
+}): Promise<ReservacionRow | null> {
+  const targetDate = String(params.fechaUso || '').split('T')[0];
+  if (!targetDate) return null;
+
+  const rows = await directus.getItems<ReservacionRow>('reservaciones', {
+    'filter[equipo_id][_eq]': params.equipoId,
+  });
+
+  const allowedStates = params.includePending
+    ? new Set<ReservacionItem['estado']>(['Pendiente', 'Aprobada', 'En uso'])
+    : new Set<ReservacionItem['estado']>(['Aprobada', 'En uso']);
+
+  for (const r of rows) {
+    if (params.excludeReservaId && r.id === params.excludeReservaId) continue;
+    if (!allowedStates.has(r.estado)) continue;
+    const rowDate = String(r.fecha_uso || '').split('T')[0];
+    if (rowDate !== targetDate) continue;
+    if (r.estado === 'Aprobada' && isMexicoDateTimePast(rowDate, r.hora_fin)) continue;
+    if (timeRangesOverlap(params.horaInicio, params.horaFin, r.hora_inicio, r.hora_fin)) {
+      return r;
+    }
+  }
+  return null;
+}
+
+/**
+ * Busca si un espacio físico (`tipo === 'espacio'`) ya tiene otra solicitud `Aprobada` o `En uso`
+ * en la misma fecha con horario que se traslape.
+ */
+export async function findOverlappingSpaceReservationInDB(params: {
+  spaceKey: string;
+  fechaUso: string;
+  horaInicio: string;
+  horaFin: string;
+  excludeReservaId?: string;
+}): Promise<ReservacionRow | null> {
+  const cleanSpaceKey = params.spaceKey.trim().toUpperCase();
+  const targetDate = String(params.fechaUso || '').split('T')[0];
+  if (!cleanSpaceKey || !targetDate) return null;
+
+  const rows = await directus.getItems<ReservacionRow>('reservaciones', {});
+
+  for (const r of rows) {
+    if (params.excludeReservaId && r.id === params.excludeReservaId) continue;
+    if (normalizeReservacionTipo(r.tipo) !== 'espacio') continue;
+    if (r.estado !== 'Aprobada' && r.estado !== 'En uso') continue;
+    const rowDate = String(r.fecha_uso || '').split('T')[0];
+    if (rowDate !== targetDate) continue;
+    if (r.estado === 'Aprobada' && isMexicoDateTimePast(rowDate, r.hora_fin)) continue;
+    if (extractSpaceKey(r) !== cleanSpaceKey) continue;
+    if (timeRangesOverlap(params.horaInicio, params.horaFin, r.hora_inicio, r.hora_fin)) {
+      return r;
+    }
+  }
+  return null;
+}
 
 /**
  * Comprueba si un equipo tiene un préstamo actualmente `Activo` en la bitácora de uso.
@@ -144,15 +244,30 @@ export async function hasOpenIncidenciasForEquipoInDB(
 }
 
 /**
- * Determina el estado destino al liberar un equipo: si existen incidencias de mantenimiento
- * abiertas (o se reportó una nueva en la devolución), pasa a "En mantenimiento" en lugar de "Disponible".
+ * Determina el estado destino al liberar un equipo:
+ * 1. Si existen incidencias abiertas (o se reportó una nueva en la devolución) -> "En mantenimiento".
+ * 2. Si aún tiene otra reservación "Aprobada" vigente (no vencida) -> "Reservado".
+ * 3. En caso contrario -> "Disponible".
  */
 async function resolveReleaseTargetStatus(
   equipoId: string,
-  forceMaintenance = false
+  forceMaintenance = false,
+  excludeReservaId?: string
 ): Promise<DeviceItem['status']> {
   if (forceMaintenance || (await hasOpenIncidenciasForEquipoInDB(equipoId))) {
     return 'En mantenimiento';
+  }
+  const activeReservas = await directus.getItems<ReservacionRow>('reservaciones', {
+    'filter[equipo_id][_eq]': equipoId,
+    'filter[estado][_eq]': 'Aprobada',
+  });
+  const hasOtherValidApproval = activeReservas.some(
+    (r) =>
+      (!excludeReservaId || r.id !== excludeReservaId) &&
+      !isMexicoDateTimePast(r.fecha_uso, r.hora_fin)
+  );
+  if (hasOtherValidApproval) {
+    return 'Reservado';
   }
   return 'Disponible';
 }
@@ -206,7 +321,7 @@ export async function transitionEquipoStatusInDB(
  * Elimina un archivo en Directus Files si ya no está referenciado por ningún equipo ni aplicación.
  * Evita acumular imágenes huérfanas en el Directus compartido (`admin.plai.mx`).
  */
-async function cleanupOrphanMediaIfUnused(imageUrl?: string | null): Promise<void> {
+export async function cleanupOrphanMediaIfUnused(imageUrl?: string | null): Promise<void> {
   const fileId = extractMediaFileId(imageUrl);
   if (!fileId || !imageUrl) return;
 
@@ -285,7 +400,20 @@ export function mapRowToDeviceItem(row: EquipoRow): DeviceItem {
 }
 
 export async function getEquiposFromDB(): Promise<DeviceItem[]> {
-  const rows = await directus.getItems<EquipoRow>('equipos', { sort: 'nombre' });
+  let rows = await directus.getItems<EquipoRow>('equipos', { sort: 'nombre' });
+  if (rows.some((r) => r.estado === 'Reservado')) {
+    try {
+      const approved = await directus.getItems<ReservacionRow>('reservaciones', {
+        'filter[estado][_eq]': 'Aprobada',
+      });
+      const expiredCount = await expireOverdueApprovedReservationsInDB(approved);
+      if (expiredCount > 0) {
+        rows = await directus.getItems<EquipoRow>('equipos', { sort: 'nombre' });
+      }
+    } catch {
+      // No interrumpir lectura de inventario si reservaciones no está disponible en un mock parcial
+    }
+  }
   return rows.map(mapRowToDeviceItem);
 }
 
@@ -644,19 +772,40 @@ export async function insertBitacoraEntregaInDB(
           'filter[equipo_id][_eq]': item.equipoId,
           'filter[estado][_eq]': 'Aprobada',
         });
-        const ownedByAnother = holdingReservas.some(
-          (r) => !linkedReservacionId || r.id !== linkedReservacionId
-        );
-        if (ownedByAnother) {
+
+        const loanStartMs = new Date(toIsoTimestamp(item.fechaEntrega)).getTime();
+        const loanEndMs = new Date(toIsoTimestamp(item.fechaDevolucionEstimada)).getTime();
+
+        const ownedByAnotherInSameWindow = holdingReservas.some((r) => {
+          if (linkedReservacionId && r.id === linkedReservacionId) return false;
+          // Si el registro en mock o DB no tiene fecha_uso, proteger conservadoramente
+          if (!r.fecha_uso || !/^\d{4}-\d{2}-\d{2}/.test(String(r.fecha_uso))) {
+            return true;
+          }
+          if (isMexicoDateTimePast(r.fecha_uso, r.hora_fin)) {
+            return false;
+          }
+          const resDate = String(r.fecha_uso).split('T')[0];
+          const resStartMs = new Date(
+            mexicoLocalToUtcIso(resDate, String(r.hora_inicio || '08:00').slice(0, 5))
+          ).getTime();
+          const resEndMs = new Date(
+            mexicoLocalToUtcIso(resDate, String(r.hora_fin || '20:00').slice(0, 5))
+          ).getTime();
+          if (Number.isNaN(loanStartMs) || Number.isNaN(loanEndMs)) return true;
+          return loanStartMs < resEndMs && resStartMs < loanEndMs;
+        });
+
+        if (ownedByAnotherInSameWindow) {
           throw new EquipoStateConflictError(
-            `El equipo ${item.codigoPlai} está reservado por otra solicitud aprobada y no puede entregarse sin vincularla.`
+            `El equipo ${item.codigoPlai} está reservado por otra solicitud aprobada en ese horario y no puede entregarse sin vincularla.`
           );
         }
       }
 
       previousEquipoEstado = currentEquipo.estado;
       await transitionEquipoStatusInDB(item.equipoId, 'En uso', {
-        allowFrom: linkedReservacionId ? ['Reservado', 'Disponible'] : ['Disponible'],
+        allowFrom: ['Reservado', 'Disponible'],
         contextLabel: 'registrar entrega en bitácora',
       });
     }
@@ -849,6 +998,69 @@ interface ReservacionRow {
   date_created?: string | null;
 }
 
+/**
+ * Libera automáticamente reservaciones en estado `Aprobada` cuya fecha y hora de fin
+ * ya vencieron en `America/Mexico_City` sin que el solicitante acudiera por el equipo.
+ */
+export async function expireOverdueApprovedReservationsInDB(
+  rows: ReservacionRow[]
+): Promise<number> {
+  let expiredCount = 0;
+
+  for (const r of rows) {
+    if (r.estado !== 'Aprobada') continue;
+    if (!isMexicoDateTimePast(r.fecha_uso, r.hora_fin)) continue;
+
+    const noteSuffix = '[Vencida automáticamente: horario concluido sin recolección]';
+    const nextObs = r.observaciones_admin
+      ? r.observaciones_admin.includes(noteSuffix)
+        ? r.observaciones_admin
+        : `${r.observaciones_admin} ${noteSuffix}`
+      : noteSuffix;
+
+    r.estado = 'Rechazada';
+    r.observaciones_admin = nextObs;
+    expiredCount++;
+
+    await directus
+      .updateItem<ReservacionRow>('reservaciones', r.id, {
+        estado: 'Rechazada',
+        observaciones_admin: nextObs,
+      })
+      .catch(() => {});
+
+    const tipo = normalizeReservacionTipo(r.tipo);
+    if (tipo === 'curso' && r.folio) {
+      const existingCurso = await directus
+        .getItemById<CursoRow>('cursos_agenda', r.folio)
+        .catch(() => null);
+      if (existingCurso && existingCurso.estado !== 'Finalizado' && existingCurso.estado !== 'Cancelado') {
+        await directus
+          .updateItem<CursoRow>('cursos_agenda', r.folio, { estado: 'Cancelado' })
+          .catch(() => {});
+      }
+    }
+
+    if (tipo === 'equipo' && r.equipo_id) {
+      const currentEq = await directus
+        .getItemById<EquipoRow>('equipos', r.equipo_id)
+        .catch(() => null);
+      const hasLoan = await hasActiveBitacoraLoanInDB(r.equipo_id).catch(() => false);
+      if (currentEq && currentEq.estado === 'Reservado' && !hasLoan) {
+        const releaseTarget = await resolveReleaseTargetStatus(r.equipo_id, false, r.id);
+        if (releaseTarget !== 'Reservado') {
+          await transitionEquipoStatusInDB(r.equipo_id, releaseTarget, {
+            allowFrom: ['Reservado'],
+            contextLabel: 'liberar equipo por reservación vencida',
+          }).catch(() => {});
+        }
+      }
+    }
+  }
+
+  return expiredCount;
+}
+
 export async function getReservacionesFromDB(
   filterByEmail?: string,
   filterByUserId?: string
@@ -862,6 +1074,8 @@ export async function getReservacionesFromDB(
   }
 
   const rows = await directus.getItems<ReservacionRow>('reservaciones', params);
+  await expireOverdueApprovedReservationsInDB(rows);
+
   const filtered =
     normalizedEmail || normalizedUserId
       ? rows.filter((r) => {
@@ -939,7 +1153,11 @@ export async function updateReservacionInDB(
   const nextEstado = update.estado ?? existing.estado;
   const targetEquipoId = update.equipoId ?? existing.equipo_id ?? undefined;
   // Seguridad: el tipo es inmutable y solo se lee de la fila persistida (nunca de texto editable)
-  const requiresEquipment = reservationRequiresEquipment({ tipo: existing.tipo });
+  const effectiveTipo = normalizeReservacionTipo(existing.tipo);
+  const requiresEquipment = reservationRequiresEquipment({ tipo: effectiveTipo });
+  const effectiveFechaUso = String(update.fechaUso ?? existing.fecha_uso ?? '').split('T')[0];
+  const effectiveHoraInicio = String(update.horaInicio ?? existing.hora_inicio ?? '10:00').slice(0, 5);
+  const effectiveHoraFin = String(update.horaFin ?? existing.hora_fin ?? '12:00').slice(0, 5);
 
   // Comprobar si existe un préstamo activo en bitácora (para distinguir En uso con/sin préstamo)
   const hasActiveLoan = targetEquipoId ? await hasActiveBitacoraLoanInDB(targetEquipoId) : false;
@@ -972,10 +1190,45 @@ export async function updateReservacionInDB(
     );
   }
 
+  // Validar que dos solicitudes de espacio no ocupen la misma sala en horarios traslapados
+  if (effectiveTipo === 'espacio' && (nextEstado === 'Aprobada' || nextEstado === 'En uso')) {
+    const spaceKey = extractSpaceKey({
+      codigo_plai_asignado: update.codigoPlaiAsignado ?? existing.codigo_plai_asignado,
+      actividad: update.actividad ?? existing.actividad,
+    });
+    const overlappingSpace = await findOverlappingSpaceReservationInDB({
+      spaceKey,
+      fechaUso: effectiveFechaUso,
+      horaInicio: effectiveHoraInicio,
+      horaFin: effectiveHoraFin,
+      excludeReservaId: id,
+    });
+    if (overlappingSpace) {
+      throw new EquipoStateConflictError(
+        `El espacio solicitado ya cuenta con otra reservación aprobada o en uso (${overlappingSpace.folio}) el ${effectiveFechaUso} de ${String(overlappingSpace.hora_inicio).slice(0, 5)} a ${String(overlappingSpace.hora_fin).slice(0, 5)}.`
+      );
+    }
+  }
+
   // 1. Validar y aplicar transición de estado del equipo ANTES de guardar la reservación
   if (requiresEquipment && nextEstado && targetEquipoId) {
+    if (nextEstado === 'Aprobada' || nextEstado === 'En uso') {
+      const overlappingEq = await findOverlappingEquipmentReservationInDB({
+        equipoId: targetEquipoId,
+        fechaUso: effectiveFechaUso,
+        horaInicio: effectiveHoraInicio,
+        horaFin: effectiveHoraFin,
+        includePending: false,
+        excludeReservaId: id,
+      });
+      if (overlappingEq) {
+        throw new EquipoStateConflictError(
+          `El equipo seleccionado ya cuenta con otra reservación aprobada o en uso (${overlappingEq.folio}) el ${effectiveFechaUso} de ${String(overlappingEq.hora_inicio).slice(0, 5)} a ${String(overlappingEq.hora_fin).slice(0, 5)}.`
+        );
+      }
+    }
+
     if (nextEstado === 'Aprobada') {
-      // Solo exige Disponible si aún no estaba Aprobada con ese mismo equipo
       const alreadyApprovedSameDevice =
         prevEstado === 'Aprobada' && existing.equipo_id === targetEquipoId;
       if (!alreadyApprovedSameDevice) {
@@ -985,7 +1238,7 @@ export async function updateReservacionInDB(
           );
         }
         await transitionEquipoStatusInDB(targetEquipoId, 'Reservado', {
-          allowFrom: ['Disponible'],
+          allowFrom: ['Disponible', 'Reservado'],
           contextLabel: 'aprobar reservación',
         });
 
@@ -994,12 +1247,8 @@ export async function updateReservacionInDB(
           const prevEq = await directus.getItemById<EquipoRow>('equipos', existing.equipo_id);
           const prevHasLoan = await hasActiveBitacoraLoanInDB(existing.equipo_id);
           if (prevEq && prevEq.estado === 'Reservado' && !prevHasLoan) {
-            const otherHolders = await directus.getItems<ReservacionRow>('reservaciones', {
-              'filter[equipo_id][_eq]': existing.equipo_id,
-              'filter[estado][_eq]': 'Aprobada',
-            });
-            if (!otherHolders.some((r) => r.id !== id)) {
-              const releaseTarget = await resolveReleaseTargetStatus(existing.equipo_id);
+            const releaseTarget = await resolveReleaseTargetStatus(existing.equipo_id, false, id);
+            if (releaseTarget !== 'Reservado') {
               await transitionEquipoStatusInDB(existing.equipo_id, releaseTarget, {
                 allowFrom: ['Reservado'],
                 contextLabel: 'liberar equipo anterior por reasignación',
@@ -1033,12 +1282,8 @@ export async function updateReservacionInDB(
         const currentEq = await directus.getItemById<EquipoRow>('equipos', targetEquipoId);
         const hasLoan = await hasActiveBitacoraLoanInDB(targetEquipoId);
         if (currentEq && currentEq.estado === 'Reservado' && !hasLoan) {
-          const otherHolders = await directus.getItems<ReservacionRow>('reservaciones', {
-            'filter[equipo_id][_eq]': targetEquipoId,
-            'filter[estado][_eq]': 'Aprobada',
-          });
-          if (!otherHolders.some((r) => r.id !== id)) {
-            const releaseTarget = await resolveReleaseTargetStatus(targetEquipoId);
+          const releaseTarget = await resolveReleaseTargetStatus(targetEquipoId, false, id);
+          if (releaseTarget !== 'Reservado') {
             await transitionEquipoStatusInDB(targetEquipoId, releaseTarget, {
               allowFrom: ['Reservado'],
               contextLabel: 'liberar equipo de reservación rechazada',
@@ -1052,16 +1297,18 @@ export async function updateReservacionInDB(
         const currentEq = await directus.getItemById<EquipoRow>('equipos', targetEquipoId);
         const hasLoan = await hasActiveBitacoraLoanInDB(targetEquipoId);
         if (currentEq && !hasLoan && currentEq.estado === 'Reservado') {
-          const otherActive = await directus.getItems<ReservacionRow>('reservaciones', {
+          const otherInUse = await directus.getItems<ReservacionRow>('reservaciones', {
             'filter[equipo_id][_eq]': targetEquipoId,
             'filter[estado][_in]': 'Aprobada,En uso',
           });
-          if (!otherActive.some((r) => r.id !== id)) {
-            const releaseTarget = await resolveReleaseTargetStatus(targetEquipoId);
-            await transitionEquipoStatusInDB(targetEquipoId, releaseTarget, {
-              allowFrom: ['Reservado'],
-              contextLabel: 'completar reservación',
-            });
+          if (!otherInUse.some((r) => r.id !== id && (r.estado === 'En uso' || !isMexicoDateTimePast(r.fecha_uso, r.hora_fin)))) {
+            const releaseTarget = await resolveReleaseTargetStatus(targetEquipoId, false, id);
+            if (releaseTarget !== 'Reservado') {
+              await transitionEquipoStatusInDB(targetEquipoId, releaseTarget, {
+                allowFrom: ['Reservado'],
+                contextLabel: 'completar reservación',
+              });
+            }
           }
         }
       }
@@ -1086,6 +1333,25 @@ export async function updateReservacionInDB(
   if (update.actividad !== undefined) payload.actividad = update.actividad;
 
   await directus.updateItem<ReservacionRow>('reservaciones', id, payload);
+
+  // Sincronizar estado y horario en cursos_agenda cuando la reservación es de tipo 'curso'
+  if (effectiveTipo === 'curso' && existing.folio) {
+    const cursoEstado = mapReservacionEstadoToCursoEstado(nextEstado);
+    const cursoPatch: Partial<CursoRow> = { estado: cursoEstado };
+    if (update.fechaUso !== undefined) {
+      cursoPatch.fecha = update.fechaUso;
+    }
+    if (update.horaInicio !== undefined || update.horaFin !== undefined) {
+      cursoPatch.hora = `${effectiveHoraInicio} - ${effectiveHoraFin}`;
+    }
+    const existingCurso = await directus
+      .getItemById<CursoRow>('cursos_agenda', existing.folio)
+      .catch(() => null);
+    if (existingCurso) {
+      await directus.updateItem<CursoRow>('cursos_agenda', existing.folio, cursoPatch);
+    }
+  }
+
   return true;
 }
 
@@ -1446,6 +1712,38 @@ export async function isUsuarioActiveInDB(email: string, id?: string): Promise<b
   return true;
 }
 
+/**
+ * Resuelve el `usuarioId` (`sub` de Keycloak) que debe guardarse en una reservación:
+ * - Si el correo del solicitante coincide con el usuario en sesión, usa `sessionUser.id`.
+ * - Si un administrador o colaborador registra la reservación a nombre de otra persona,
+ *   busca el correo en `<prefix>usuarios`; si no tiene un `sub` de Keycloak registrado,
+ *   devuelve `undefined` para no guardar el `usuarioId` del administrador con el correo de otro usuario.
+ */
+export async function resolveTitularUsuarioIdInDB(
+  titularEmail: string,
+  sessionUser: { id?: string; email: string }
+): Promise<string | undefined> {
+  const cleanTitular = (titularEmail || '').trim().toLowerCase();
+  const cleanSession = (sessionUser.email || '').trim().toLowerCase();
+  if (!cleanTitular) return undefined;
+  if (cleanTitular === cleanSession) {
+    return sessionUser.id || undefined;
+  }
+  try {
+    const matches = await directus.getItems<UsuarioRow>('usuarios', {
+      'filter[email][_eq]': cleanTitular,
+      limit: 1,
+    });
+    const found = matches[0];
+    if (found?.id && !found.id.startsWith('usr-')) {
+      return found.id;
+    }
+  } catch {
+    // Si la colección usuarios no está disponible en pruebas parciales, dejar vacío
+  }
+  return undefined;
+}
+
 // ====================================================================
 // 7. CURSOS Y AGENDA (colección: <prefix>cursos_agenda)
 // ====================================================================
@@ -1457,13 +1755,30 @@ export interface CursoAgendaItem {
   hora: string;
   lugar: string;
   asistentes: number;
-  estado: 'Confirmado' | 'En revisión' | 'Finalizado';
+  estado: 'Confirmado' | 'En revisión' | 'Finalizado' | 'Cancelado';
   icon: string;
   instructor: string;
   descripcion: string;
   solicitanteNombre?: string;
   solicitanteEmail?: string;
   institucion?: string;
+}
+
+export function mapReservacionEstadoToCursoEstado(
+  estado: ReservacionItem['estado']
+): CursoAgendaItem['estado'] {
+  switch (estado) {
+    case 'Aprobada':
+    case 'En uso':
+      return 'Confirmado';
+    case 'Completada':
+      return 'Finalizado';
+    case 'Rechazada':
+      return 'Cancelado';
+    case 'Pendiente':
+    default:
+      return 'En revisión';
+  }
 }
 
 interface CursoRow {
@@ -1503,7 +1818,7 @@ export async function getCursosFromDB(): Promise<CursoAgendaItem[]> {
   }));
 }
 
-function parseCourseTimeRange(rawHora?: string): { horaInicio: string; horaFin: string } {
+export function parseCourseTimeRange(rawHora?: string): { horaInicio: string; horaFin: string } {
   const matches = (rawHora || '').match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/g);
   if (matches && matches.length >= 2) {
     const [startRaw, endRaw] = matches;
@@ -1531,7 +1846,10 @@ function parseCourseTimeRange(rawHora?: string): { horaInicio: string; horaFin: 
   return { horaInicio: '10:00', horaFin: '12:00' };
 }
 
-export async function insertCursoInDB(curso: CursoAgendaItem): Promise<CursoAgendaItem> {
+export async function insertCursoInDB(
+  curso: CursoAgendaItem,
+  usuarioId?: string
+): Promise<CursoAgendaItem> {
   await directus.createItem<CursoRow>('cursos_agenda', {
     id: curso.id,
     titulo: curso.titulo,
@@ -1560,6 +1878,7 @@ export async function insertCursoInDB(curso: CursoAgendaItem): Promise<CursoAgen
       : curso.titulo.toLowerCase().includes('impres')
       ? 'fabricacion-digital'
       : 'realidad-virtual',
+    usuarioId,
     usuarioNombre: curso.solicitanteNombre || 'Solicitante Institucional',
     usuarioEmail: curso.solicitanteEmail || '',
     usuarioInstitucion: curso.institucion || curso.tipo,

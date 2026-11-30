@@ -83,4 +83,11 @@ describe('ReservationForm', () => {
     expect(screen.getByText(/Acceso Institucional Requerido/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Iniciar Sesión/i })).toBeInTheDocument();
   });
+
+  it('no incluye inputs de subida de INE y muestra el aviso LFPDPPP de presentación física', () => {
+    const { container } = render(<ReservationForm device={device} onClose={() => {}} />);
+    expect(container.querySelectorAll('input[type="file"]')).toHaveLength(0);
+    expect(screen.getByText(/LFPDPPP/i)).toBeInTheDocument();
+    expect(screen.getByText(/Identificación oficial vigente/i)).toBeInTheDocument();
+  });
 });

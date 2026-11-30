@@ -13,7 +13,6 @@ import {
   Mail, 
   Building2, 
   FileText, 
-  Image as ImageIcon, 
   ShieldCheck, 
   Download, 
   AlertCircle 
@@ -49,11 +48,6 @@ export default function ReservationForm({ device, onClose }: Props) {
   const [serverError, setServerError] = useState<string | null>(null);
   const [selectedAccessories, setSelectedAccessories] = useState<string[]>(device.accessories || []);
   const [maxReservationHours, setMaxReservationHours] = useState<number>(2);
-
-  // Control interactivo de archivos adjuntos
-  const [ineFrontName, setIneFrontName] = useState<string | null>(null);
-  const [ineBackName, setIneBackName] = useState<string | null>(null);
-  const [responsivaDocName, setResponsivaDocName] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -522,104 +516,24 @@ export default function ReservationForm({ device, onClose }: Props) {
 
           <div className="flex flex-1 flex-col gap-[0.45rem]">
             <label className="flex items-center gap-[0.4rem] font-heading text-[0.83rem] font-semibold text-navy [&>svg]:text-plai">
-              <ImageIcon size={14} /> Identificación Oficial (INE)
+              <FileText size={14} /> Requisitos para Recepción Física en Laboratorio
             </label>
-            <div className="flex flex-col gap-4 sm:flex-row">
-              <div className="flex flex-1 flex-col gap-2 rounded-[0.65rem] border-[1.5px] border-dashed border-black/[0.12] bg-[#F4F6F9] p-3.5 text-center transition-all duration-[250ms] hover:border-plai hover:bg-plai/[0.02]">
-                <span className="text-[0.8rem] font-semibold text-plai-gray">Parte Frontal</span>
-                {ineFrontName ? (
-                  <div className="flex items-center justify-between gap-1 rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1.5 text-xs text-emerald-800">
-                    <span className="truncate font-mono text-[11px]">{ineFrontName}</span>
-                    <button
-                      type="button"
-                      onClick={() => setIneFrontName(null)}
-                      className="text-red-500 hover:text-red-700 font-bold ml-1 text-xs"
-                      title="Eliminar archivo"
-                    >
-                      ×
-                    </button>
-                  </div>
-                ) : (
-                  <input
-                    type="file"
-                    className="cursor-pointer text-[0.75rem] text-plai-gray file:mr-2 file:cursor-pointer file:rounded-full file:border file:border-black/[0.08] file:bg-white file:px-[0.8rem] file:py-[0.4rem] file:text-[0.75rem] file:font-semibold file:text-navy file:transition-all hover:file:border-plai-gray hover:file:bg-[#F4F6F9]"
-                    accept="image/*,.pdf"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) setIneFrontName(`${f.name} (${(f.size / 1024).toFixed(0)} KB)`);
-                    }}
-                  />
-                )}
-              </div>
-              <div className="flex flex-1 flex-col gap-2 rounded-[0.65rem] border-[1.5px] border-dashed border-black/[0.12] bg-[#F4F6F9] p-3.5 text-center transition-all duration-[250ms] hover:border-plai hover:bg-plai/[0.02]">
-                <span className="text-[0.8rem] font-semibold text-plai-gray">Parte Trasera</span>
-                {ineBackName ? (
-                  <div className="flex items-center justify-between gap-1 rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1.5 text-xs text-emerald-800">
-                    <span className="truncate font-mono text-[11px]">{ineBackName}</span>
-                    <button
-                      type="button"
-                      onClick={() => setIneBackName(null)}
-                      className="text-red-500 hover:text-red-700 font-bold ml-1 text-xs"
-                      title="Eliminar archivo"
-                    >
-                      ×
-                    </button>
-                  </div>
-                ) : (
-                  <input
-                    type="file"
-                    className="cursor-pointer text-[0.75rem] text-plai-gray file:mr-2 file:cursor-pointer file:rounded-full file:border file:border-black/[0.08] file:bg-white file:px-[0.8rem] file:py-[0.4rem] file:text-[0.75rem] file:font-semibold file:text-navy file:transition-all hover:file:border-plai-gray hover:file:bg-[#F4F6F9]"
-                    accept="image/*,.pdf"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) setIneBackName(`${f.name} (${(f.size / 1024).toFixed(0)} KB)`);
-                    }}
-                  />
-                )}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-1 flex-col gap-[0.45rem]">
-            <label className="flex items-center gap-[0.4rem] font-heading text-[0.83rem] font-semibold text-navy [&>svg]:text-plai">
-              <FileText size={14} /> Carta Responsiva
-            </label>
-            <div className="flex flex-col gap-4 rounded-[0.65rem] border border-black/[0.08] bg-[#F4F6F9] p-4">
-              <p className="text-[0.82rem] leading-[1.4] text-plai-gray">
-                Descarga la plantilla, fírmala y sube el documento escaneado (PDF o Imagen).
+            <div className="flex flex-col gap-3 rounded-[0.65rem] border border-blue-200 bg-blue-50/60 p-4">
+              <p className="text-[0.8rem] leading-[1.45] text-navy">
+                Por protección de tus datos personales (<strong>LFPDPPP</strong>), no solicitamos ni almacenamos copias digitales de tu identificación oficial en línea. Únicamente deberás presentar en físico al momento de recibir el equipo:
               </p>
-              <div className="flex flex-col items-stretch gap-3 sm:flex-row">
+              <ul className="list-disc pl-5 text-[0.78rem] text-plai-gray space-y-1">
+                <li><strong>Identificación oficial vigente</strong> (INE, credencial institucional o pasaporte) para cotejo presencial.</li>
+                <li><strong>Carta responsiva firmada</strong> en original (puedes descargar la plantilla oficial o firmarla en recepción).</li>
+              </ul>
+              <div className="flex">
                 <a
                   href="/documentos/PLAi_Carta_Responsiva_Equipos.pdf"
                   download="PLAi_Carta_Responsiva_Equipos.pdf"
-                  className="flex flex-1 items-center justify-center gap-2 rounded-[0.65rem] border border-[rgba(37,99,235,0.2)] bg-[rgba(37,99,235,0.1)] px-3 py-2.5 text-xs font-semibold text-[#2563eb] transition-all hover:bg-[rgba(37,99,235,0.15)]"
+                  className="inline-flex items-center justify-center gap-2 rounded-[0.65rem] border border-[rgba(37,99,235,0.2)] bg-white px-3.5 py-2 text-xs font-semibold text-[#2563eb] shadow-2xs transition-all hover:bg-[rgba(37,99,235,0.08)]"
                 >
-                  <Download size={15} /> Descargar Plantilla Oficial
+                  <Download size={15} /> Descargar Plantilla de Carta Responsiva (PDF)
                 </a>
-                <div className="flex flex-[2] flex-col gap-1.5 rounded-[0.65rem] border-[1.5px] border-dashed border-black/[0.12] bg-white p-2.5 text-center transition-all hover:border-plai">
-                  {responsivaDocName ? (
-                    <div className="flex items-center justify-between gap-1 rounded-lg bg-emerald-50 border border-emerald-200 px-2 py-1 text-xs text-emerald-800">
-                      <span className="truncate font-mono text-[11px]">{responsivaDocName}</span>
-                      <button
-                        type="button"
-                        onClick={() => setResponsivaDocName(null)}
-                        className="text-red-500 hover:text-red-700 font-bold ml-1 text-xs"
-                      >
-                        ×
-                      </button>
-                    </div>
-                  ) : (
-                    <input
-                      type="file"
-                      className="cursor-pointer text-[0.75rem] text-plai-gray file:mr-2 file:cursor-pointer file:rounded-full file:border file:border-black/[0.08] file:bg-[#F4F6F9] file:px-[0.8rem] file:py-[0.35rem] file:text-[0.75rem] file:font-semibold file:text-navy file:transition-all hover:file:border-plai-gray hover:file:bg-white"
-                      accept=".pdf,image/*"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (f) setResponsivaDocName(`${f.name} (${(f.size / 1024).toFixed(0)} KB)`);
-                      }}
-                    />
-                  )}
-                </div>
               </div>
             </div>
           </div>

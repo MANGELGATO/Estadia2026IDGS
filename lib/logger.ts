@@ -26,7 +26,7 @@ export interface StructuredLog {
   };
 }
 
-const SENSITIVE_KEYS = [
+const SUBSTRING_SENSITIVE_KEYS = [
   'password',
   'contrasena',
   'token',
@@ -36,15 +36,45 @@ const SENSITIVE_KEYS = [
   'jwt',
   'credential',
   'directus_token',
-  'ine',
 ];
 
+const TOKEN_SENSITIVE_KEYS = new Set(['ine']);
+
+const EMAIL_IN_STRING_REGEX = /\b([a-zA-Z0-9._%+-]+)@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\b/g;
+
+function isSensitiveKey(key: string): boolean {
+  const lower = key.toLowerCase();
+  if (SUBSTRING_SENSITIVE_KEYS.some((s) => lower.includes(s))) {
+    return true;
+  }
+  const tokens = key
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  return tokens.some((t) => TOKEN_SENSITIVE_KEYS.has(t));
+}
+
 /**
- * Sanitiza recursivamente objetos para no filtrar datos sensibles a Loki/Promtail
+ * Enmascara direcciones de correo electrónico en logs conforme a la LFPDPPP
+ * (ej. `laura.martinez@plai.mx` -> `la***@plai.mx`).
+ */
+export function maskEmail(value: string): string {
+  return value.replace(EMAIL_IN_STRING_REGEX, (_full, local: string, domain: string) => {
+    if (local.length <= 2) {
+      return `${local[0] ?? '*'}***@${domain}`;
+    }
+    return `${local.slice(0, 2)}***@${domain}`;
+  });
+}
+
+/**
+ * Sanitiza recursivamente objetos para no filtrar datos sensibles ni correos en claro a Loki/Promtail
  * conforme a la Sección 8 y LFPDPPP del Estándar Tecnológico PLAi.
  */
 export function sanitizeLogData(input: unknown): unknown {
   if (input === null || input === undefined) return input;
+  if (typeof input === 'string') return maskEmail(input);
   if (typeof input !== 'object') return input;
 
   if (Array.isArray(input)) {
@@ -53,9 +83,10 @@ export function sanitizeLogData(input: unknown): unknown {
 
   const sanitized: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
-    const isSensitive = SENSITIVE_KEYS.some((s) => key.toLowerCase().includes(s));
-    if (isSensitive) {
+    if (isSensitiveKey(key)) {
       sanitized[key] = '[REDACTED]';
+    } else if (typeof value === 'string') {
+      sanitized[key] = maskEmail(value);
     } else if (typeof value === 'object' && value !== null) {
       sanitized[key] = sanitizeLogData(value);
     } else {

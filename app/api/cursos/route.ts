@@ -1,9 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getCursosFromDB, insertCursoInDB, CursoAgendaItem } from '../../../lib/db';
+import {
+  getCursosFromDB,
+  getSystemConfigFromDB,
+  insertCursoInDB,
+  parseCourseTimeRange,
+  resolveTitularUsuarioIdInDB,
+  CursoAgendaItem,
+} from '../../../lib/db';
+import { DirectusError } from '../../../lib/directus';
 import { requireSession, isStaffRole } from '../../../lib/authGuard';
 import { logger } from '../../../lib/logger';
 import { generateFolio } from '../../../lib/folio';
-import { getMexicoTodayYmd } from '../../../lib/dateMexico';
+import { addDaysToYmd, getMexicoNowHm, getMexicoTodayYmd } from '../../../lib/dateMexico';
 import { courseRequestSchema, cursoPayloadSchema } from '../../../lib/validations/schemas';
 import {
   checkRateLimit,
@@ -62,6 +70,12 @@ export async function GET() {
       total: filtered.length,
     });
   } catch (error) {
+    if (error instanceof DirectusError && error.status === 503) {
+      return NextResponse.json(
+        { success: false, message: 'El servicio de agenda de cursos no está disponible temporalmente.' },
+        { status: 503 }
+      );
+    }
     logger.error('Error al consultar agenda de cursos', { path: '/api/cursos' }, error);
     return NextResponse.json(
       { success: false, message: 'Error al consultar cursos agendados' },
@@ -174,9 +188,40 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const sysConfig = await getSystemConfigFromDB();
+    const maxAdvanceDays = Math.max(1, Number(sysConfig.maxAdvanceDays || 14));
+    const maxAllowedDate = addDaysToYmd(todayMexico, maxAdvanceDays);
+    if (normalizedInput.fecha > maxAllowedDate) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: `Los cursos o visitas solo pueden solicitarse con hasta ${maxAdvanceDays} días de anticipación.`,
+          errors: {
+            fecha: [`La fecha excede el límite máximo de ${maxAdvanceDays} días de anticipación.`],
+          },
+        },
+        { status: 400 }
+      );
+    }
+
+    const { horaInicio } = parseCourseTimeRange(normalizedInput.hora);
+    if (normalizedInput.fecha === todayMexico && horaInicio < getMexicoNowHm()) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: 'El horario del curso solicitado ya transcurrió el día de hoy.',
+          errors: {
+            hora: ['Selecciona una fecha futura o un horario igual o posterior a la hora actual.'],
+          },
+        },
+        { status: 400 }
+      );
+    }
+
     const authoritativeEmail = isStaffRole(auth.user.role)
       ? String(normalizedInput.solicitanteEmail || auth.user.email).trim().toLowerCase()
       : auth.user.email;
+    const titularUsuarioId = await resolveTitularUsuarioIdInDB(authoritativeEmail, auth.user);
 
     const folio = generateFolio('CUR');
     const nuevoCurso: CursoAgendaItem = {
@@ -196,7 +241,7 @@ export async function POST(req: NextRequest) {
       institucion: normalizedInput.institucion,
     };
 
-    const saved = await insertCursoInDB(nuevoCurso);
+    const saved = await insertCursoInDB(nuevoCurso, titularUsuarioId);
     logger.info('Curso o visita agendada exitosamente', {
       folio: saved.id,
       email: saved.solicitanteEmail,
@@ -212,6 +257,12 @@ export async function POST(req: NextRequest) {
       { status: 201 }
     );
   } catch (error) {
+    if (error instanceof DirectusError && error.status === 503) {
+      return NextResponse.json(
+        { success: false, message: 'El servicio de agenda de cursos no está disponible temporalmente.' },
+        { status: 503 }
+      );
+    }
     logger.error('Error al registrar curso', { path: '/api/cursos' }, error);
     return NextResponse.json(
       { success: false, message: 'Error interno al registrar solicitud de curso' },

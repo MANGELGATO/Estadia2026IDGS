@@ -80,8 +80,25 @@ export default function AplicacionesPage() {
   const [deletingApp, setDeletingApp] = useState<Application | null>(null);
 
   const [imagePreview, setImagePreview] = useState<string>('');
+  const [pendingUploadedUrls, setPendingUploadedUrls] = useState<string[]>([]);
   const [filterPlatform, setFilterPlatform] = useState<string>('Todas');
   const [filterCategory, setFilterCategory] = useState<string>('Todas');
+
+  const cleanupTempUploads = (urls: string[]) => {
+    for (const url of urls) {
+      if (url.startsWith('/api/media/')) {
+        fetch(url, { method: 'DELETE' }).catch(() => {});
+      }
+    }
+  };
+
+  const handleCloseModal = () => {
+    if (pendingUploadedUrls.length > 0) {
+      cleanupTempUploads(pendingUploadedUrls);
+      setPendingUploadedUrls([]);
+    }
+    setIsModalOpen(false);
+  };
 
   useEffect(() => {
     let active = true;
@@ -112,12 +129,14 @@ export default function AplicacionesPage() {
   const handleAdd = () => {
     setEditingItem(null);
     setImagePreview('');
+    setPendingUploadedUrls([]);
     setIsModalOpen(true);
   };
 
   const handleEdit = (item: Application) => {
     setEditingItem(item);
     setImagePreview(item.imageUrl || item.iconUrl || '');
+    setPendingUploadedUrls([]);
     setIsModalOpen(true);
   };
 
@@ -154,7 +173,9 @@ export default function AplicacionesPage() {
       });
       const json = await res.json().catch(() => ({}));
       if (res.ok && json.success && json.data?.url) {
-        setImagePreview(json.data.url);
+        const uploadedUrl = String(json.data.url);
+        setPendingUploadedUrls((prev) => [...prev, uploadedUrl]);
+        setImagePreview(uploadedUrl);
       } else {
         alert(json.message || 'No fue posible subir la imagen al servidor.');
       }
@@ -195,6 +216,10 @@ export default function AplicacionesPage() {
 
       if (res.ok && json.success && json.data) {
         const saved: Application = json.data;
+        if (pendingUploadedUrls.length > 0) {
+          cleanupTempUploads(pendingUploadedUrls.filter((u) => u !== saved.imageUrl));
+          setPendingUploadedUrls([]);
+        }
         if (editingItem) {
           setData(prev => prev.map(d => d.id === editingItem.id ? saved : d));
         } else {
@@ -431,13 +456,13 @@ export default function AplicacionesPage() {
 
       {/* Add / Edit Modal */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm animate-pop-in" onClick={() => setIsModalOpen(false)}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm animate-pop-in" onClick={handleCloseModal}>
           <div className="max-h-[90vh] w-full max-w-[640px] overflow-y-auto rounded-2xl border border-black/[0.08] bg-white p-6 shadow-2xl md:p-8" onClick={e => e.stopPropagation()}>
             <div className="mb-6 flex items-center justify-between">
               <h2 className="font-heading text-xl font-bold text-navy md:text-2xl">
                 {editingItem ? 'Editar Aplicación' : 'Agregar Aplicación al Catálogo'}
               </h2>
-              <button className="flex size-8 items-center justify-center rounded-lg text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900" onClick={() => setIsModalOpen(false)}><RiCloseLine className="text-xl" /></button>
+              <button className="flex size-8 items-center justify-center rounded-lg text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900" onClick={handleCloseModal}><RiCloseLine className="text-xl" /></button>
             </div>
             <form onSubmit={handleSubmit}>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -532,7 +557,7 @@ export default function AplicacionesPage() {
                 </div>
               </div>
               <div className="mt-6 flex justify-end gap-3">
-                <button type="button" className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 transition-colors hover:bg-gray-100" onClick={() => setIsModalOpen(false)}>Cancelar</button>
+                <button type="button" className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 transition-colors hover:bg-gray-100" onClick={handleCloseModal}>Cancelar</button>
                 <button type="submit" className="flex items-center gap-1 rounded-lg bg-plai px-5 py-2 text-sm font-semibold text-white shadow-md transition-all hover:bg-plai-dark">
                   <RiAddLine /> {editingItem ? 'Guardar Cambios' : 'Agregar al Catálogo'}
                 </button>

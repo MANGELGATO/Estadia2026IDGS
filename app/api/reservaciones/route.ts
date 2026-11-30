@@ -13,7 +13,7 @@ import {
 import { directus, DirectusError } from '../../../lib/directus';
 import { requireSession, isStaffRole } from '../../../lib/authGuard';
 import { logger } from '../../../lib/logger';
-import { mexicoLocalToUtcIso } from '../../../lib/dateMexico';
+import { addDaysToYmd, getMexicoNowHm, getMexicoTodayYmd, mexicoLocalToUtcIso } from '../../../lib/dateMexico';
 import { reservationRequiresEquipment } from '../../../lib/reservationState';
 import { reservacionUpdateSchema } from '../../../lib/validations/schemas';
 
@@ -50,6 +50,12 @@ export async function GET() {
       total: reservaciones.length,
     });
   } catch (error) {
+    if (error instanceof DirectusError && error.status === 503) {
+      return NextResponse.json(
+        { success: false, message: 'El servicio de reservaciones no está disponible temporalmente.' },
+        { status: 503 }
+      );
+    }
     logger.error('Error al obtener reservaciones', { path: '/api/reservaciones' }, error);
     return NextResponse.json(
       { success: false, message: 'Error interno al consultar reservaciones' },
@@ -103,6 +109,63 @@ export async function PUT(req: NextRequest) {
 
     // Decisión basada exclusivamente en el campo inmutable `tipo` fijado por el servidor
     const requiresEquipment = reservationRequiresEquipment({ tipo: reserva.tipo });
+    const effectiveEstado =
+      estado ?? (registrarEntregaEnBitacora && reserva.estado !== 'En uso' ? 'En uso' : undefined);
+    const isClosingStatus = effectiveEstado === 'Rechazada' || effectiveEstado === 'Completada';
+    const todayMexico = getMexicoTodayYmd();
+
+    // Validar que el admin no reprograme reservaciones hacia fechas u horas pasadas
+    if (fechaUso !== undefined) {
+      if (fechaUso < todayMexico && (!isClosingStatus || fechaUso !== reserva.fechaUso)) {
+        return NextResponse.json(
+          {
+            success: false,
+            message: 'No es posible asignar una fecha de uso en el pasado.',
+            errors: {
+              fechaUso: ['La fecha de uso no puede ser anterior al día de hoy.'],
+            },
+          },
+          { status: 400 }
+        );
+      }
+      if (fechaUso !== reserva.fechaUso) {
+        const sysConfig = await getSystemConfigFromDB();
+        const maxAdvanceDays = Math.max(1, Number(sysConfig.maxAdvanceDays || 14));
+        const maxAllowedDate = addDaysToYmd(todayMexico, maxAdvanceDays);
+        if (fechaUso > maxAllowedDate) {
+          return NextResponse.json(
+            {
+              success: false,
+              message: `La fecha excede el límite máximo de ${maxAdvanceDays} días de anticipación.`,
+              errors: {
+                fechaUso: [`La fecha no puede exceder ${maxAdvanceDays} días de anticipación.`],
+              },
+            },
+            { status: 400 }
+          );
+        }
+      }
+    }
+
+    const effectiveFechaForTimeCheck = fechaUso ?? reserva.fechaUso;
+    if (
+      effectiveFechaForTimeCheck === todayMexico &&
+      horaInicio !== undefined &&
+      horaInicio.slice(0, 5) !== reserva.horaInicio.slice(0, 5) &&
+      !isClosingStatus &&
+      horaInicio.slice(0, 5) < getMexicoNowHm()
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: 'La hora de inicio no puede ser una hora que ya transcurrió hoy.',
+          errors: {
+            horaInicio: ['Selecciona una hora de inicio igual o posterior a la hora actual.'],
+          },
+        },
+        { status: 400 }
+      );
+    }
 
     // Validar horario resultante cuando el admin edita horaInicio o horaFin
     if (horaInicio !== undefined || horaFin !== undefined) {
@@ -146,9 +209,6 @@ export async function PUT(req: NextRequest) {
     }
 
     const allEquipos = await getEquiposFromDB();
-
-    const effectiveEstado =
-      estado ?? (registrarEntregaEnBitacora && reserva.estado !== 'En uso' ? 'En uso' : undefined);
 
     let resolvedEquipoId: string | undefined = reserva.equipoId;
     let resolvedCodigo: string | undefined = reserva.codigoPlaiAsignado;
