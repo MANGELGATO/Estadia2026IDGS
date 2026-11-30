@@ -2,6 +2,7 @@ export interface DeviceItem {
   id: string;
   name: string;
   category: 'Realidad Virtual' | 'Robótica' | 'Cómputo' | 'Drones' | 'Fabricación digital';
+  deviceType?: string;     // Tipo operativo explícito (ej. 'Impresora 3D', 'Escáner 3D', 'CNC / Maquinado', 'Láser', 'Estándar')
   brand: string;
   model: string;
   inventoryNumber: string; // Código de resguardo patrimonial PLAi (ej. 5151000013-1, PLAI-VR-001)

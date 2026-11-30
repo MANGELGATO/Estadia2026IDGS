@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
 import { GET, PUT } from './route';
 import * as nextAuth from 'next-auth';
+import { addDaysToYmd, getMexicoTodayYmd } from '../../../lib/dateMexico';
 
 interface MockEquipo {
   id: string;
@@ -61,6 +62,9 @@ vi.mock('../../../lib/directus', async (importOriginal) => {
         if (collection === 'reservaciones') {
           return state.reservaciones.filter((r) => {
             if (params?.['filter[equipo_id][_eq]'] && r.equipo_id !== params['filter[equipo_id][_eq]']) {
+              return false;
+            }
+            if (params?.['filter[fecha_uso][_eq]'] && r.fecha_uso !== params['filter[fecha_uso][_eq]']) {
               return false;
             }
             if (params?.['filter[estado][_eq]'] && r.estado !== params['filter[estado][_eq]']) {
@@ -180,6 +184,8 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
       },
     ];
 
+    const todayMexico = getMexicoTodayYmd();
+
     state.reservaciones = [
       {
         id: 'res-1',
@@ -191,9 +197,9 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
         usuario_keycloak_id: 'kc-usr-1',
         usuario_nombre: 'Usuario Uno',
         usuario_email: 'uno@plai.mx',
-        fecha_uso: '2026-12-01',
-        hora_inicio: '10:00',
-        hora_fin: '12:00',
+        fecha_uso: todayMexico,
+        hora_inicio: '22:00',
+        hora_fin: '23:55',
         actividad: 'Práctica VR 1',
         estado: 'Pendiente',
       },
@@ -207,9 +213,9 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
         usuario_keycloak_id: 'kc-usr-2',
         usuario_nombre: 'Usuario Dos',
         usuario_email: 'dos@plai.mx',
-        fecha_uso: '2026-12-01',
-        hora_inicio: '10:00',
-        hora_fin: '12:00',
+        fecha_uso: todayMexico,
+        hora_inicio: '22:00',
+        hora_fin: '23:55',
         actividad: 'Práctica VR 2',
         estado: 'Pendiente',
       },
@@ -336,7 +342,7 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
           id: 'res-1',
           estado: 'En uso',
           observacionesAdmin: 'Se agregó adaptador USB-C adicional',
-          horaFin: '11:30',
+          horaFin: '23:30',
         }),
       })
     );
@@ -858,7 +864,7 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
 
     const res = await GET();
     expect(res.status).toBe(200);
-    expect(state.reservaciones[0].estado).toBe('Rechazada');
+    expect(state.reservaciones[0].estado).toBe('Vencida');
     expect(state.equipos[0].estado).toBe('Disponible');
   });
 
@@ -1067,24 +1073,28 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
     expect(state.reservaciones.find((r) => r.id === 'res-cur-pasado-apr')?.estado).toBe('Completada');
     expect(state.cursos_agenda.find((c) => c.id === 'CUR-PASADO-APR')?.estado).toBe('Finalizado');
     expect(state.reservaciones.find((r) => r.id === 'res-esp-pasado-apr')?.estado).toBe('Completada');
-    expect(state.reservaciones.find((r) => r.id === 'res-cur-pasado-pend')?.estado).toBe('Rechazada');
+    expect(state.reservaciones.find((r) => r.id === 'res-cur-pasado-pend')?.estado).toBe('Vencida');
     expect(state.cursos_agenda.find((c) => c.id === 'CUR-PASADO-PEND')?.estado).toBe('Cancelado');
   });
 
   it('permite aprobar una reservación futura de un equipo actualmente En uso y preserva aprobadoPor sin sobrescribir al editar o rechazar', async () => {
-    // Equipo prestado hoy (2026-11-30 10:00-12:00 CDMX -> 16:00-18:00 UTC)
+    const futureDate = addDaysToYmd(getMexicoTodayYmd(), 2);
+    state.reservaciones[0].fecha_uso = futureDate;
+    state.reservaciones[1].fecha_uso = futureDate;
+
+    // Equipo prestado actualmente (ventana vigente: empezó hace 30 min y termina en 90 min)
     state.equipos[0].estado = 'En uso';
     state.bitacora_uso = [
       {
         id: 'bit-hoy',
         equipo_id: 'vr-01',
         estado_prestamo: 'Activo',
-        fecha_entrega: '2026-11-30T16:00:00.000Z',
-        fecha_devolucion_estimada: '2026-11-30T18:00:00.000Z',
+        fecha_entrega: new Date(Date.now() - 30 * 60_000).toISOString(),
+        fecha_devolucion_estimada: new Date(Date.now() + 90 * 60_000).toISOString(),
       },
     ];
 
-    // Aprobar res-1 (2026-12-01 10:00-12:00) -> NO se traslapa con el préstamo de hoy
+    // Aprobar res-1 (en 2 días) -> NO se traslapa con el préstamo activo vigente
     const futureApprove = await PUT(
       new NextRequest('http://localhost:3000/api/reservaciones', {
         method: 'PUT',
@@ -1126,6 +1136,193 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
     );
     expect(rejectRes2.status).toBe(200);
     expect(state.reservaciones[1].aprobado_por).toBeUndefined();
+  });
+
+  it('bloquea con 409 aprobar sobre un préstamo vencido sin devolver, reprogramar una reserva Aprobada sobre un préstamo activo y entregar una reserva de fecha futura', async () => {
+    const today = getMexicoTodayYmd();
+    const tomorrow = addDaysToYmd(today, 1);
+    const inThreeDays = addDaysToYmd(today, 3);
+
+    // 1. Préstamo vencido sin devolver (terminó hace 2 horas y sigue Activo) -> bloquea aprobaciones futuras
+    state.equipos[0].estado = 'En uso';
+    state.bitacora_uso = [
+      {
+        id: 'bit-vencido',
+        equipo_id: 'vr-01',
+        estado_prestamo: 'Activo',
+        fecha_entrega: new Date(Date.now() - 4 * 3600_000).toISOString(),
+        fecha_devolucion_estimada: new Date(Date.now() - 2 * 3600_000).toISOString(),
+      },
+    ];
+    state.reservaciones[0].fecha_uso = inThreeDays;
+
+    const blockedByOverdue = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'res-1', estado: 'Aprobada', equipoId: 'vr-01' }),
+      })
+    );
+    expect(blockedByOverdue.status).toBe(409);
+
+    // 2. Si el préstamo es vigente (termina en 2 horas) sí se aprueba para pasado mañana,
+    // pero editar esa reserva ya Aprobada para moverla sobre el horario del préstamo activo -> 409
+    state.bitacora_uso[0].fecha_entrega = new Date(Date.now() - 15 * 60_000).toISOString();
+    state.bitacora_uso[0].fecha_devolucion_estimada = new Date(Date.now() + 120 * 60_000).toISOString();
+    const okApproveFuture = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'res-1', estado: 'Aprobada', equipoId: 'vr-01' }),
+      })
+    );
+    expect(okApproveFuture.status).toBe(200);
+
+    // Mover res-1 (ya Aprobada) para que su horario choque con el préstamo activo de hoy
+    // Creamos un préstamo activo cubriendo mañana 10:00-12:00 CDMX (16:00-18:00 UTC)
+    state.bitacora_uso[0].fecha_entrega = `${tomorrow}T16:00:00.000Z`;
+    state.bitacora_uso[0].fecha_devolucion_estimada = `${tomorrow}T18:00:00.000Z`;
+    const moveOntoLoan = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'res-1',
+          estado: 'Aprobada',
+          fechaUso: tomorrow,
+          horaInicio: '10:00',
+          horaFin: '12:00',
+        }),
+      })
+    );
+    expect(moveOntoLoan.status).toBe(409);
+
+    // 3. Intentar entregar ("En uso") una reservación programada para una fecha futura -> 409
+    state.bitacora_uso = [];
+    state.equipos[0].estado = 'Reservado';
+    const deliverFuture = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'res-1',
+          estado: 'En uso',
+          registrarEntregaEnBitacora: true,
+        }),
+      })
+    );
+    expect(deliverFuture.status).toBe(409);
+  });
+
+  it('la asignación automática al aprobar omite un equipo En uso con préstamo traslapado y elige el siguiente libre, y un curso en un espacio específico no bloquea otro espacio', async () => {
+    const tomorrow = addDaysToYmd(getMexicoTodayYmd(), 1);
+    state.equipos = [
+      {
+        id: 'vr-busy',
+        categoria_id: 'realidad-virtual',
+        nombre: 'Meta Quest 3 #1 Ocupado',
+        marca: 'Meta',
+        modelo: 'Quest 3',
+        codigo_plai: 'PLAI-VR-BUSY',
+        estado: 'En uso',
+        ubicacion: 'Laboratorio VR',
+        especificaciones: [],
+        accesorios: [],
+      },
+      {
+        id: 'vr-free',
+        categoria_id: 'realidad-virtual',
+        nombre: 'Meta Quest 3 #2 Libre',
+        marca: 'Meta',
+        modelo: 'Quest 3',
+        codigo_plai: 'PLAI-VR-FREE',
+        estado: 'Disponible',
+        ubicacion: 'Laboratorio VR',
+        especificaciones: [],
+        accesorios: [],
+      },
+    ];
+    // vr-busy tiene préstamo vencido que bloquea su aprobación
+    state.bitacora_uso = [
+      {
+        id: 'bit-busy',
+        equipo_id: 'vr-busy',
+        estado_prestamo: 'Activo',
+        fecha_entrega: new Date(Date.now() - 3 * 3600_000).toISOString(),
+        fecha_devolucion_estimada: new Date(Date.now() - 1 * 3600_000).toISOString(),
+      },
+    ];
+    state.reservaciones = [
+      {
+        id: 'res-auto',
+        folio: 'RES-AUTO-1',
+        tipo: 'equipo',
+        categoria_id: 'realidad-virtual',
+        equipo_id: null,
+        codigo_plai_asignado: null,
+        usuario_keycloak_id: 'kc-u1',
+        usuario_nombre: 'Usuario Auto',
+        usuario_email: 'auto@plai.mx',
+        fecha_uso: tomorrow,
+        hora_inicio: '10:00',
+        hora_fin: '12:00',
+        actividad: 'Práctica VR automática',
+        estado: 'Pendiente',
+      },
+      {
+        id: 'cur-labvr',
+        folio: 'CUR-LABVR-1',
+        tipo: 'curso',
+        categoria_id: 'realidad-virtual',
+        equipo_id: null,
+        codigo_plai_asignado: 'ESPACIO-LAB-VR',
+        usuario_keycloak_id: null,
+        usuario_nombre: 'Docente VR',
+        usuario_email: 'vr@plai.mx',
+        fecha_uso: tomorrow,
+        hora_inicio: '10:00',
+        hora_fin: '13:00',
+        actividad: '[CURSO] Taller en Lab VR',
+        estado: 'Aprobada',
+      },
+      {
+        id: 'esp-aud',
+        folio: 'ESP-AUD-1',
+        tipo: 'espacio',
+        categoria_id: 'computo-multimedia',
+        equipo_id: null,
+        codigo_plai_asignado: 'ESPACIO-AUDITORIO',
+        usuario_keycloak_id: null,
+        usuario_nombre: 'Conferencista',
+        usuario_email: 'conf@plai.mx',
+        fecha_uso: tomorrow,
+        hora_inicio: '10:00',
+        hora_fin: '12:00',
+        actividad: '[ESPACIO: Auditorio Principal] Charla',
+        estado: 'Pendiente',
+      },
+    ];
+
+    const autoApprove = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'res-auto', estado: 'Aprobada' }),
+      })
+    );
+    expect(autoApprove.status).toBe(200);
+    expect(state.reservaciones[0].equipo_id).toBe('vr-free');
+    expect(state.equipos.find((e) => e.id === 'vr-free')?.estado).toBe('Reservado');
+
+    // Aprobar Auditorio a la misma hora que un curso restringido a ESPACIO-LAB-VR debe permitirse (200)
+    const approveAuditorio = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'esp-aud', estado: 'Aprobada' }),
+      })
+    );
+    expect(approveAuditorio.status).toBe(200);
   });
 
   it('permite editar reservaciones con fecha pasada sin 400 si no se cambia fechaUso, y bloquea cruce curso <-> espacio con 409', async () => {

@@ -1,6 +1,12 @@
 import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
-import { getUsuariosFromDB, upsertUsuarioInDB, UsuarioItem } from '../../../lib/db';
+import {
+  EquipoStateConflictError,
+  getUsuariosFromDB,
+  upsertUsuarioInDB,
+  UsuarioItem,
+} from '../../../lib/db';
+import { DirectusError } from '../../../lib/directus';
 import { requireSession } from '../../../lib/authGuard';
 import { logger } from '../../../lib/logger';
 import { usuarioUpsertSchema } from '../../../lib/validations/schemas';
@@ -54,9 +60,34 @@ export async function POST(req: NextRequest) {
     const { id, name, email, status, dependencia, telefono } = parsed.data;
     const normalizedEmail = email.toLowerCase();
     const existingList = await getUsuariosFromDB();
-    const existing = existingList.find(
-      (u) => (id && u.id === id) || u.email.toLowerCase() === normalizedEmail
+    const existingById = id ? existingList.find((u) => u.id === id) : undefined;
+    const existingByEmail = existingList.find(
+      (u) => u.email.toLowerCase() === normalizedEmail
     );
+
+    // Impedir correos duplicados con respuesta clara HTTP 409 en vez de 500 o sobrescritura silenciosa
+    if (!id && existingByEmail) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: `Ya existe un usuario registrado con el correo "${normalizedEmail}".`,
+          errors: { email: ['Este correo electrónico ya está registrado en el directorio.'] },
+        },
+        { status: 409 }
+      );
+    }
+    if (id && existingByEmail && existingByEmail.id !== id) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: `El correo "${normalizedEmail}" ya pertenece a otro usuario registrado (${existingByEmail.name}).`,
+          errors: { email: ['Este correo electrónico ya está en uso por otra cuenta.'] },
+        },
+        { status: 409 }
+      );
+    }
+
+    const existing = existingById;
 
     // El rol efectivo proviene de Keycloak; conservar el último rol sincronizado (o 'Usuario Final' si es pre-registro)
     const preservedRole: UsuarioItem['role'] = existing?.role || 'Usuario Final';
@@ -103,6 +134,18 @@ export async function POST(req: NextRequest) {
       { status: existing ? 200 : 201 }
     );
   } catch (error) {
+    if (error instanceof EquipoStateConflictError) {
+      return NextResponse.json(
+        { success: false, message: error.message },
+        { status: 409 }
+      );
+    }
+    if (error instanceof DirectusError && error.status === 503) {
+      return NextResponse.json(
+        { success: false, message: 'El servicio de usuarios no está disponible temporalmente.' },
+        { status: 503 }
+      );
+    }
     logger.error('Error al guardar usuario', { path: '/api/usuarios' }, error);
     return NextResponse.json(
       { success: false, message: 'Error interno al guardar usuario' },

@@ -24,7 +24,13 @@ interface MockEquipo {
 const state = {
   equipos: [] as MockEquipo[],
   bitacora_uso: [] as { id: string; equipo_id: string; estado_prestamo: string }[],
-  reservaciones: [] as { id: string; equipo_id: string; estado: string }[],
+  reservaciones: [] as {
+    id: string;
+    equipo_id: string;
+    estado: string;
+    fecha_uso?: string;
+    hora_fin?: string;
+  }[],
   incidencias: [] as { id: string; equipo_id: string; estado: string }[],
 };
 
@@ -314,5 +320,47 @@ describe('/api/equipos — Protección de estado en edición/baja y vista públi
     const found = await getEquipoByCodigoPLAi('5151000013-1');
     expect(found?.id).toBe('vr-1');
     expect(found?.inventoryNumber).toBe('5151000013-1');
+  });
+
+  it('proyecta como Disponible en solo lectura un equipo Reservado cuya aprobación ya venció y permite editarlo en inventario', async () => {
+    state.equipos[0].estado = 'Reservado';
+    state.bitacora_uso = [];
+    state.reservaciones = [
+      {
+        id: 'res-expirada',
+        equipo_id: 'eq-1',
+        estado: 'Aprobada',
+        fecha_uso: '2020-01-10',
+        hora_fin: '12:00',
+      },
+    ];
+
+    vi.clearAllMocks();
+    const getRes = await GET();
+    expect(getRes.status).toBe(200);
+    const getJson = await getRes.json();
+    expect(getJson.data[0].status).toBe('Disponible');
+    expect(directus.updateItem).not.toHaveBeenCalled();
+    expect(directus.upsertItem).not.toHaveBeenCalled();
+
+    // Además permite editar manualmente su estado a En mantenimiento aunque nadie haya abierto Reservaciones
+    const editStale = await POST(
+      new NextRequest('http://localhost:3000/api/equipos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'eq-1',
+          name: 'Meta Quest 3 #1',
+          category: 'Realidad Virtual',
+          brand: 'Meta',
+          model: 'Quest 3',
+          inventoryNumber: 'PLAI-01',
+          status: 'En mantenimiento',
+          location: 'Laboratorio VR',
+        }),
+      })
+    );
+    expect(editStale.status).toBe(201);
+    expect(state.equipos[0].estado).toBe('En mantenimiento');
   });
 });

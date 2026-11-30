@@ -208,6 +208,22 @@ const CATEGORY_TO_ID = {
   'Cómputo': 'computo-multimedia',
 };
 
+function inferDeviceType(d) {
+  if (d.deviceType) return d.deviceType;
+  const text = `${d.name || ''} ${d.model || ''}`.toLowerCase();
+  if (text.includes('impresora')) return 'Impresora 3D';
+  if (text.includes('escáner') || text.includes('escaner')) return 'Escáner 3D';
+  if (text.includes('láser') || text.includes('laser')) return 'Láser';
+  if (text.includes('cnc') || text.includes('fresadora') || text.includes('torno')) {
+    return 'CNC / Maquinado';
+  }
+  if (d.category === 'Realidad Virtual') return 'Visor VR';
+  if (d.category === 'Robótica') return 'Robótica';
+  if (d.category === 'Drones') return 'Dron';
+  if (d.category === 'Cómputo') return 'Cómputo';
+  return 'Estándar';
+}
+
 function loadOfficialCatalogFromMockData() {
   const mockPath = path.join(process.cwd(), 'lib', 'mockData.ts');
   const src = fs.readFileSync(mockPath, 'utf8');
@@ -219,6 +235,7 @@ function loadOfficialCatalogFromMockData() {
   const devices = JSON.parse(devMatch[1]).map((d) => ({
     id: d.id,
     categoria_id: CATEGORY_TO_ID[d.category] || 'realidad-virtual',
+    tipo_equipo: inferDeviceType(d),
     nombre: d.name,
     marca: d.brand,
     modelo: d.model,

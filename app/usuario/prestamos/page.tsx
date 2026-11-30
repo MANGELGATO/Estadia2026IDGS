@@ -83,7 +83,7 @@ export default function PrestamosPage() {
               {onlyMine ? 'Mis Solicitudes Activas' : 'Ver Solo Mis Solicitudes'}
             </button>
           )}
-          {['Todas', 'Aprobada', 'Pendiente', 'En uso', 'Completada', 'Rechazada'].map(s => (
+          {['Todas', 'Aprobada', 'Pendiente', 'En uso', 'Completada', 'Vencida', 'Rechazada'].map(s => (
             <button
               key={s}
               onClick={() => setStatusFilter(s)}
@@ -128,6 +128,7 @@ export default function PrestamosPage() {
                 item.estado === 'Aprobada' || item.estado === 'En uso' ? 'bg-emerald-100 text-emerald-800' :
                 item.estado === 'Pendiente' ? 'bg-amber-100 text-amber-800' :
                 item.estado === 'Completada' ? 'bg-gray-100 text-gray-700' :
+                item.estado === 'Vencida' ? 'bg-orange-100 text-orange-800' :
                 'bg-rose-100 text-rose-800';
 
               return (

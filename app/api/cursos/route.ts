@@ -110,6 +110,7 @@ export async function POST(req: NextRequest) {
       fecha: string;
       hora: string;
       lugar: string;
+      espacioId?: string;
       asistentes: number;
       descripcion: string;
       solicitanteNombre: string;
@@ -140,6 +141,7 @@ export async function POST(req: NextRequest) {
         fecha: d.preferredDate,
         hora: '10:00 - 13:00',
         lugar: 'Laboratorios PLAi · Ciudad Creativa Digital',
+        espacioId: d.espacioId || undefined,
         asistentes: d.participantsCount,
         descripcion:
           d.notes || 'Solicitud de capacitación o visita guiada registrada desde el portal.',
@@ -167,6 +169,7 @@ export async function POST(req: NextRequest) {
         fecha: d.fecha,
         hora: d.hora || '10:00 - 13:00',
         lugar: d.lugar || 'Laboratorios PLAi · Ciudad Creativa Digital',
+        espacioId: d.espacioId || undefined,
         asistentes: d.asistentes ?? 15,
         descripcion:
           d.descripcion || 'Solicitud de capacitación o visita guiada registrada desde el portal.',
@@ -220,10 +223,14 @@ export async function POST(req: NextRequest) {
     }
 
     // Impedir traslape con cursos/visitas o solicitudes de espacio ya aprobadas o en uso
+    const courseSpaceKey = normalizedInput.espacioId
+      ? `ESPACIO-${normalizedInput.espacioId.toUpperCase()}`
+      : undefined;
     const overlappingEvent = await findOverlappingCourseReservationInDB({
       fechaUso: normalizedInput.fecha,
       horaInicio,
       horaFin,
+      spaceKey: courseSpaceKey,
     });
     if (overlappingEvent) {
       return NextResponse.json(
@@ -261,7 +268,7 @@ export async function POST(req: NextRequest) {
       institucion: normalizedInput.institucion,
     };
 
-    const saved = await insertCursoInDB(nuevoCurso, titularUsuarioId);
+    const saved = await insertCursoInDB(nuevoCurso, titularUsuarioId, normalizedInput.espacioId);
     logger.info('Curso o visita agendada exitosamente', {
       folio: saved.id,
       email: saved.solicitanteEmail,

@@ -64,8 +64,8 @@ export default function EspaciosPage() {
     const fd = new FormData(e.currentTarget);
     const payload = {
       espacioId: activeEspacio.id,
-      nombreSolicitante: (fd.get('nombreSolicitante') as string)?.trim() || session?.user?.name || 'Solicitante PLAi',
-      email: (fd.get('correo') as string)?.trim() || session?.user?.email || 'user@plai.edu.mx',
+      nombreSolicitante: (fd.get('nombreSolicitante') as string)?.trim() || session?.user?.name || '',
+      email: (fd.get('correo') as string)?.trim() || session?.user?.email || '',
       telefono: (fd.get('telefono') as string)?.trim() || '',
       fecha: fd.get('fecha') as string,
       hora: fd.get('horaInicio') as string,

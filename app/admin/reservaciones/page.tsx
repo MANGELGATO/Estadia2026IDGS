@@ -16,6 +16,7 @@ const statusConfig: Record<string, { bg: string; color: string; label: string }>
   Pendiente:   { bg: 'rgba(245,158,11,0.12)',  color: '#D97706', label: 'Pendiente' },
   Aprobada:    { bg: 'rgba(16,185,129,0.12)',  color: '#059669', label: 'Aprobada' },
   Rechazada:   { bg: 'rgba(239,68,68,0.12)',   color: '#DC2626', label: 'Rechazada' },
+  Vencida:     { bg: 'rgba(148,163,184,0.2)',  color: '#475569', label: 'Vencida' },
   'En uso':    { bg: 'rgba(99,102,241,0.12)',  color: '#4F46E5', label: 'En uso' },
   Completada:  { bg: 'rgba(107,114,128,0.12)', color: '#6B7280', label: 'Completada' },
 };
@@ -533,7 +534,7 @@ export default function ReservacionesPage() {
       </div>
 
       <div className="flex flex-wrap gap-2">
-        {['Todas', 'Pendiente', 'Aprobada', 'En uso', 'Completada', 'Rechazada'].map(s => (
+        {['Todas', 'Pendiente', 'Aprobada', 'En uso', 'Completada', 'Vencida', 'Rechazada'].map(s => (
           <button
             key={s}
             className={`cursor-pointer rounded-lg px-4 py-2 text-xs font-semibold transition-all ${

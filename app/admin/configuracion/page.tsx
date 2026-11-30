@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { RiSaveLine, RiExternalLinkLine } from 'react-icons/ri';
+import { invalidatePublicSystemConfigCache } from '../../../lib/publicConfigClient';
 
 type Config = {
   labName: string;
@@ -75,6 +76,7 @@ export default function ConfiguracionPage() {
         body: JSON.stringify(config),
       });
       if (res.ok) {
+        invalidatePublicSystemConfigCache();
         setSavedMsg('✅ Configuración guardada y sincronizada en el servidor');
         setTimeout(() => setSavedMsg(''), 3500);
       } else {

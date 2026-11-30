@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import ReservationForm from './ReservationForm';
 import { mockDevices } from '../../lib/mockData';
+import { invalidatePublicSystemConfigCache } from '../../lib/publicConfigClient';
 
 let mockSessionStatus: 'authenticated' | 'unauthenticated' | 'loading' = 'authenticated';
 const mockSession = {
@@ -35,6 +36,7 @@ describe('ReservationForm', () => {
 
   beforeEach(() => {
     mockSessionStatus = 'authenticated';
+    invalidatePublicSystemConfigCache();
   });
 
   afterEach(() => {

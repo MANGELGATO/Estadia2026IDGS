@@ -55,6 +55,18 @@ const STATUSES = [
 
 const EMOJI_OPTIONS = ['🥽', '🦾', '🤖', '🖨️', '🚁', '💻', '⚙️', '📡', '🔩', '🔧', '⚡', '🔋', '🔌', '🏠', '🖥️', '📦'];
 
+const DEVICE_TYPE_OPTIONS = [
+  'Estándar',
+  'Impresora 3D',
+  'Escáner 3D',
+  'CNC / Maquinado',
+  'Láser',
+  'Visor VR',
+  'Robótica',
+  'Dron',
+  'Cómputo',
+];
+
 export default function InventarioPage() {
   const mounted = useIsMounted();
   const { data: session } = useSession();
@@ -356,6 +368,7 @@ export default function InventarioPage() {
       ...(editingItem ? { id: editingItem.id } : {}),
       name: (formData.get('name') as string).trim(),
       category: formData.get('category') as DeviceItem['category'],
+      deviceType: ((formData.get('deviceType') as string) || '').trim() || undefined,
       brand: (formData.get('brand') as string).trim(),
       model: (formData.get('model') as string).trim(),
       inventoryNumber: (formData.get('inventoryNumber') as string).trim(),
@@ -553,6 +566,20 @@ export default function InventarioPage() {
                   <option value="Fabricación digital">Fabricación digital</option>
                   <option value="Drones">Drones</option>
                   <option value="Cómputo">Cómputo</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-bold text-navy">
+                  Tipo de Equipo
+                </label>
+                <select
+                  name="deviceType"
+                  className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-800 focus:border-plai focus:outline-none"
+                  defaultValue={editingItem?.deviceType || 'Estándar'}
+                >
+                  {DEVICE_TYPE_OPTIONS.map((t) => (
+                    <option key={t} value={t}>{t}</option>
+                  ))}
                 </select>
               </div>
               <div>

@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import PrivacyPolicyModal from './PrivacyPolicyModal';
 import { addDaysToYmd, getMexicoTodayYmd } from '../../lib/dateMexico';
+import { fetchPublicSystemConfig } from '../../lib/publicConfigClient';
 
 interface Props {
   device: DeviceItem;
@@ -55,25 +56,12 @@ export default function ReservationForm({ device, onClose }: Props) {
 
   useEffect(() => {
     let active = true;
-    fetch('/api/configuracion?scope=public')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((json) => {
-        if (!active || !json?.data) return;
-        const hrs = Number(json.data.maxReservationHours);
-        if (Number.isFinite(hrs) && hrs >= 1 && hrs <= 8) {
-          setMaxReservationHours(hrs);
-        }
-        const days = Number(json.data.maxAdvanceDays);
-        if (Number.isFinite(days) && days >= 1 && days <= 90) {
-          setMaxAdvanceDays(days);
-        }
-        if (typeof json.data.labLocation === 'string' && json.data.labLocation.trim()) {
-          setLabLocation(json.data.labLocation.trim());
-        }
-      })
-      .catch(() => {
-        // Conserva los valores por defecto
-      });
+    fetchPublicSystemConfig().then((cfg) => {
+      if (!active) return;
+      setMaxReservationHours(cfg.maxReservationHours);
+      setMaxAdvanceDays(cfg.maxAdvanceDays);
+      setLabLocation(cfg.labLocation);
+    });
     return () => {
       active = false;
     };

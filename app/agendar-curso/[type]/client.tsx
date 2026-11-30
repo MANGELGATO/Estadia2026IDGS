@@ -18,9 +18,16 @@ import {
   AlertCircle,
   Lock,
 } from 'lucide-react';
-import { useState, use } from 'react';
+import { useState, useEffect, use } from 'react';
 import PrivacyPolicyModal from '../../components/PrivacyPolicyModal';
 import { getMexicoTodayYmd } from '../../../lib/dateMexico';
+
+interface EspacioOption {
+  id: string;
+  nombre: string;
+  capacidad?: string;
+  disponible?: boolean;
+}
 
 export default function AgendarCursoPage({ params }: { params: Promise<{ type: string }> }) {
   const { data: session, status } = useSession();
@@ -30,6 +37,24 @@ export default function AgendarCursoPage({ params }: { params: Promise<{ type: s
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [acceptPrivacy, setAcceptPrivacy] = useState(false);
   const [isPrivacyOpen, setIsPrivacyOpen] = useState(false);
+  const [espacios, setEspacios] = useState<EspacioOption[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/espacios')
+      .then((res) => res.json())
+      .then((json) => {
+        if (active && json?.success && Array.isArray(json.data)) {
+          setEspacios(
+            (json.data as EspacioOption[]).filter((sp) => sp.disponible !== false)
+          );
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const resolvedParams = use(params);
   const isInstitucion = resolvedParams.type === 'academica' || resolvedParams.type === 'institucion';
@@ -67,6 +92,8 @@ export default function AgendarCursoPage({ params }: { params: Promise<{ type: s
     const objetivo = (fd.get('objetivo') as string) || 'Taller Tecnológico';
     const materia = (fd.get('materia') as string) || (fd.get('sector') as string) || 'Innovación';
     const comentarios = (fd.get('comentarios') as string) || '';
+    const espacioId = ((fd.get('espacioId') as string) || '').trim();
+    const selectedSpace = espacioId ? espacios.find((sp) => sp.id === espacioId) : undefined;
 
     try {
       const res = await fetch('/api/cursos', {
@@ -77,7 +104,10 @@ export default function AgendarCursoPage({ params }: { params: Promise<{ type: s
           tipo: `${typeLabel} · ${institucion}`,
           fecha,
           hora: '10:00 - 13:00',
-          lugar: 'Laboratorios de Innovación PLAi · Ciudad Creativa Digital',
+          lugar: selectedSpace
+            ? `${selectedSpace.nombre} · PLAi Ciudad Creativa Digital`
+            : 'Laboratorios de Innovación PLAi · Ciudad Creativa Digital',
+          ...(espacioId ? { espacioId } : {}),
           asistentes,
           solicitanteNombre,
           solicitanteEmail,
@@ -320,6 +350,24 @@ export default function AgendarCursoPage({ params }: { params: Promise<{ type: s
                     </label>
                     <input name="fecha" type="date" min={todayMexico} className="rounded-xl border-[1.5px] border-black/[0.08] bg-white px-4 py-[0.8rem] font-body text-[0.95rem] text-navy outline-none transition-all focus:border-plai focus:ring-2 focus:ring-plai/10" required />
                   </div>
+                </div>
+
+                <div className="flex flex-col gap-2">
+                  <label className="flex items-center gap-[0.4rem] font-heading text-[0.9rem] font-bold text-navy [&>svg]:text-plai">
+                    <Building size={15} /> Espacio preferido (opcional)
+                  </label>
+                  <select
+                    name="espacioId"
+                    defaultValue=""
+                    className="cursor-pointer rounded-xl border-[1.5px] border-black/[0.08] bg-white px-4 py-[0.8rem] font-body text-[0.95rem] text-navy outline-none transition-all focus:border-plai focus:ring-2 focus:ring-plai/10"
+                  >
+                    <option value="">Instalaciones generales PLAi (todo el laboratorio)</option>
+                    {espacios.map((sp) => (
+                      <option key={sp.id} value={sp.id}>
+                        {sp.nombre}{sp.capacidad ? ` (${sp.capacidad})` : ''}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 <div className="flex flex-col gap-2">

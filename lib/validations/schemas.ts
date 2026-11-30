@@ -84,6 +84,13 @@ export const courseRequestSchema = z.object({
     .min(1, 'Debe haber al menos 1 participante')
     .max(100, 'El cupo máximo por solicitud es de 100 participantes'),
   preferredDate: z.string().regex(DATE_REGEX, 'La fecha preferida debe tener formato YYYY-MM-DD'),
+  espacioId: z
+    .string()
+    .trim()
+    .regex(/^[a-z0-9-]+$/, 'Identificador de espacio inválido')
+    .max(64)
+    .optional()
+    .or(z.literal('')),
   notes: z.string().trim().max(500).optional().default(''),
   acceptPrivacy: z
     .boolean()
@@ -170,6 +177,13 @@ export const cursoPayloadSchema = z.object({
   fecha: z.string().regex(DATE_REGEX, 'La fecha debe tener formato YYYY-MM-DD'),
   hora: z.string().trim().min(3).max(40).optional(),
   lugar: z.string().trim().min(2).max(180).optional(),
+  espacioId: z
+    .string()
+    .trim()
+    .regex(/^[a-z0-9-]+$/, 'Identificador de espacio inválido')
+    .max(64)
+    .optional()
+    .or(z.literal('')),
   asistentes: z.coerce.number().int().min(1).max(200).optional(),
   descripcion: z.string().trim().max(1000).optional(),
   solicitanteNombre: z.string().trim().min(2, 'El nombre del solicitante es obligatorio').max(120),
@@ -197,6 +211,7 @@ export const equipoSchema = z.object({
       'Fabricación digital',
     ])
   ),
+  deviceType: z.string().trim().max(60).optional(),
   brand: z.string().trim().min(1).max(100).default('Genérico'),
   model: z.string().trim().min(1).max(100).default('Estándar'),
   inventoryNumber: z.string().trim().min(2, 'El código PLAi es obligatorio').max(80),
@@ -358,7 +373,7 @@ export const categoryUpdateSchema = z.object({
 export const reservacionUpdateSchema = z.object({
   id: z.string().trim().min(1, 'El ID de la reservación es obligatorio').max(64),
   estado: z
-    .enum(['Pendiente', 'Aprobada', 'Rechazada', 'En uso', 'Completada'])
+    .enum(['Pendiente', 'Aprobada', 'Rechazada', 'Vencida', 'En uso', 'Completada'])
     .optional(),
   equipoId: z.string().trim().max(64).optional(),
   codigoPlaiAsignado: z.string().trim().max(80).optional(),

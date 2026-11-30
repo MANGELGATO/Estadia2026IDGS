@@ -170,10 +170,18 @@ export default function AplicacionesPage() {
   const confirmDelete = async () => {
     if (!deletingApp) return;
     try {
-      await fetch(`/api/aplicaciones?id=${deletingApp.id}`, { method: 'DELETE' });
+      const res = await fetch(`/api/aplicaciones?id=${encodeURIComponent(String(deletingApp.id))}`, {
+        method: 'DELETE',
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        alert(json?.message || 'No fue posible eliminar la aplicación en el servidor.');
+        return;
+      }
       setData(prev => prev.filter(d => d.id !== deletingApp.id));
     } catch (err) {
       console.error('Error eliminando app:', err);
+      alert('Error de conexión al eliminar la aplicación.');
     } finally {
       setDeletingApp(null);
     }

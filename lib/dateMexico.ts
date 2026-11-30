@@ -201,3 +201,25 @@ export function addDaysToYmd(ymd: string, days: number): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
 }
+
+/**
+ * Indica si una fecha `YYYY-MM-DD` corresponde a sábado (6) o domingo (0).
+ */
+export function isMexicoWeekendYmd(ymd: string): boolean {
+  const [y, m, d] = ymd.split('-').map(Number);
+  if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) return false;
+  const dayOfWeek = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  return dayOfWeek === 0 || dayOfWeek === 6;
+}
+
+/**
+ * Devuelve el siguiente día hábil (lunes a viernes) a partir de mañana en `America/Mexico_City`.
+ * Por ejemplo, si hoy es viernes devuelve el lunes siguiente.
+ */
+export function getNextMexicoBusinessDayYmd(baseDate: Date = new Date()): string {
+  let candidate = addDaysToYmd(getMexicoTodayYmd(baseDate), 1);
+  while (isMexicoWeekendYmd(candidate)) {
+    candidate = addDaysToYmd(candidate, 1);
+  }
+  return candidate;
+}

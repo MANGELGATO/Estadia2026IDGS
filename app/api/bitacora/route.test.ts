@@ -60,104 +60,110 @@ vi.mock('../../../lib/directus', async (importOriginal) => {
     ...actual,
     directus: {
       getItemById: vi.fn(async (collection: string, id: string) => {
-      if (collection === 'bitacora_uso') return state.bitacora_uso.find((b) => b.id === id) ?? null;
-      if (collection === 'equipos') return state.equipos.find((e) => e.id === id) ?? null;
-      if (collection === 'reservaciones') return state.reservaciones.find((r) => r.id === id) ?? null;
-      return null;
-    }),
-    getItems: vi.fn(async (collection: string, params?: Record<string, string | number>) => {
-      if (collection === 'equipos') {
-        return state.equipos.filter((e) => {
-          if (params?.['filter[codigo_plai][_eq]'] && e.codigo_plai !== params['filter[codigo_plai][_eq]']) {
-            return false;
-          }
-          return true;
-        });
-      }
-      if (collection === 'bitacora_uso') {
-        return state.bitacora_uso.filter((b) => {
-          if (params?.['filter[equipo_id][_eq]'] && b.equipo_id !== params['filter[equipo_id][_eq]']) {
-            return false;
-          }
-          if (
-            params?.['filter[estado_prestamo][_eq]'] &&
-            b.estado_prestamo !== params['filter[estado_prestamo][_eq]']
-          ) {
-            return false;
-          }
-          return true;
-        });
-      }
-      if (collection === 'reservaciones') {
-        return state.reservaciones.filter((r) => {
-          if (params?.['filter[equipo_id][_eq]'] && r.equipo_id !== params['filter[equipo_id][_eq]']) {
-            return false;
-          }
-          if (params?.['filter[estado][_eq]'] && r.estado !== params['filter[estado][_eq]']) {
-            return false;
-          }
-          return true;
-        });
-      }
-      if (collection === 'incidencias') {
-        return state.incidencias.filter(
-          (i) => !params?.['filter[equipo_id][_eq]'] || i.equipo_id === params['filter[equipo_id][_eq]']
-        );
-      }
-      return [];
-    }),
-    updateItem: vi.fn(async (collection: string, id: string, patch: Record<string, unknown>) => {
-      if (collection === 'bitacora_uso') {
-        const row = state.bitacora_uso.find((b) => b.id === id);
-        if (!row) throw new Error('Not found');
-        Object.assign(row, patch);
-        return { ...row };
-      }
-      if (collection === 'equipos') {
-        const row = state.equipos.find((e) => e.id === id);
-        if (!row) throw new Error('Not found');
-        Object.assign(row, patch);
-        return { ...row };
-      }
-      if (collection === 'reservaciones') {
-        const row = state.reservaciones.find((r) => r.id === id);
-        if (!row) throw new Error('Not found');
-        Object.assign(row, patch);
-        return { ...row };
-      }
-      return patch;
-    }),
-    createItem: vi.fn(async (collection: string, data: Record<string, unknown>) => {
-      if (collection === 'bitacora_uso') {
-        if (state.failNextBitacoraCreate) {
-          state.failNextBitacoraCreate = false;
-          throw new Error('Simulated Directus FK failure');
+        if (collection === 'bitacora_uso') return state.bitacora_uso.find((b) => b.id === id) ?? null;
+        if (collection === 'equipos') return state.equipos.find((e) => e.id === id) ?? null;
+        if (collection === 'reservaciones') return state.reservaciones.find((r) => r.id === id) ?? null;
+        return null;
+      }),
+      getItems: vi.fn(async (collection: string, params?: Record<string, string | number>) => {
+        if (collection === 'equipos') {
+          return state.equipos.filter((e) => {
+            if (params?.['filter[codigo_plai][_eq]'] && e.codigo_plai !== params['filter[codigo_plai][_eq]']) {
+              return false;
+            }
+            return true;
+          });
         }
-        state.bitacora_uso.push({
-          id: String(data.id),
-          reservacion_id: (data.reservacion_id as string | null) ?? null,
-          equipo_id: String(data.equipo_id),
-          codigo_plai: String(data.codigo_plai),
-          equipo_nombre: String(data.equipo_nombre),
-          usuario_nombre: String(data.usuario_nombre),
-          usuario_email: String(data.usuario_email),
-          fecha_entrega: String(data.fecha_entrega),
-          fecha_devolucion_estimada: String(data.fecha_devolucion_estimada),
-          fecha_devolucion_real: null,
-          estado_prestamo: 'Activo',
-          condicion_entrega: 'Excelente',
-          condicion_devolucion: null,
-          accesorios_entregados: String(data.accesorios_entregados || 'Equipo completo'),
-          accesorios_devueltos: null,
-          admin_entrega: String(data.admin_entrega || 'Admin PLAi'),
-          admin_recibe: null,
-        });
-      }
-      if (collection === 'incidencias') {
-        state.incidencias.push(data);
-      }
-      return data;
-    }),
+        if (collection === 'bitacora_uso') {
+          return state.bitacora_uso.filter((b) => {
+            if (params?.['filter[equipo_id][_eq]'] && b.equipo_id !== params['filter[equipo_id][_eq]']) {
+              return false;
+            }
+            if (
+              params?.['filter[estado_prestamo][_eq]'] &&
+              b.estado_prestamo !== params['filter[estado_prestamo][_eq]']
+            ) {
+              return false;
+            }
+            return true;
+          });
+        }
+        if (collection === 'reservaciones') {
+          return state.reservaciones.filter((r) => {
+            if (params?.['filter[equipo_id][_eq]'] && r.equipo_id !== params['filter[equipo_id][_eq]']) {
+              return false;
+            }
+            if (params?.['filter[estado][_eq]'] && r.estado !== params['filter[estado][_eq]']) {
+              return false;
+            }
+            return true;
+          });
+        }
+        if (collection === 'incidencias') {
+          return state.incidencias.filter(
+            (i) => !params?.['filter[equipo_id][_eq]'] || i.equipo_id === params['filter[equipo_id][_eq]']
+          );
+        }
+        return [];
+      }),
+      updateItem: vi.fn(async (collection: string, id: string, patch: Record<string, unknown>) => {
+        if (collection === 'bitacora_uso') {
+          const row = state.bitacora_uso.find((b) => b.id === id);
+          if (!row) throw new Error('Not found');
+          Object.assign(row, patch);
+          return { ...row };
+        }
+        if (collection === 'equipos') {
+          const row = state.equipos.find((e) => e.id === id);
+          if (!row) throw new Error('Not found');
+          Object.assign(row, patch);
+          return { ...row };
+        }
+        if (collection === 'reservaciones') {
+          const row = state.reservaciones.find((r) => r.id === id);
+          if (!row) throw new Error('Not found');
+          Object.assign(row, patch);
+          return { ...row };
+        }
+        if (collection === 'incidencias') {
+          const row = state.incidencias.find((i) => i.id === id);
+          if (!row) throw new Error('Not found');
+          Object.assign(row, patch);
+          return { ...row };
+        }
+        return patch;
+      }),
+      createItem: vi.fn(async (collection: string, data: Record<string, unknown>) => {
+        if (collection === 'bitacora_uso') {
+          if (state.failNextBitacoraCreate) {
+            state.failNextBitacoraCreate = false;
+            throw new Error('Simulated Directus FK failure');
+          }
+          state.bitacora_uso.push({
+            id: String(data.id),
+            reservacion_id: (data.reservacion_id as string | null) ?? null,
+            equipo_id: String(data.equipo_id),
+            codigo_plai: String(data.codigo_plai),
+            equipo_nombre: String(data.equipo_nombre),
+            usuario_nombre: String(data.usuario_nombre),
+            usuario_email: String(data.usuario_email),
+            fecha_entrega: String(data.fecha_entrega),
+            fecha_devolucion_estimada: String(data.fecha_devolucion_estimada),
+            fecha_devolucion_real: null,
+            estado_prestamo: 'Activo',
+            condicion_entrega: 'Excelente',
+            condicion_devolucion: null,
+            accesorios_entregados: String(data.accesorios_entregados || 'Equipo completo'),
+            accesorios_devueltos: null,
+            admin_entrega: String(data.admin_entrega || 'Admin PLAi'),
+            admin_recibe: null,
+          });
+        }
+        if (collection === 'incidencias') {
+          state.incidencias.push(data);
+        }
+        return data;
+      }),
     },
   };
 });
@@ -321,12 +327,13 @@ describe('/api/bitacora — Entregas y devoluciones seguras', () => {
       expect(state.equipos[0].estado).toBe('En mantenimiento');
     });
 
-    it('no duplica la incidencia al devolver con incidenciaGenerada=true si el equipo ya tenía una falla abierta', async () => {
+    it('no duplica la incidencia al devolver con incidenciaGenerada=true si el equipo ya tenía una falla abierta, y anexa la descripción nueva', async () => {
       state.incidencias = [
         {
           id: 'inc-previa-1',
           equipo_id: 'vr-01',
           estado: 'Reportada',
+          descripcion: 'Lente derecho rayado previamente',
         },
       ];
 
@@ -339,14 +346,20 @@ describe('/api/bitacora — Entregas y devoluciones seguras', () => {
             fechaDevolucionReal: '2026-12-01T18:00',
             condicionDevolucion: 'Dañado',
             incidenciaGenerada: true,
-            descripcionIncidencia: 'Misma falla reportada durante el préstamo',
+            descripcionIncidencia: 'Batería inflada detectada al retornar',
           }),
         })
       );
 
       expect(ret.status).toBe(200);
+      const retJson = await ret.json();
+      expect(retJson.equipoEstadoFinal).toBe('En mantenimiento');
+      expect(retJson.incidenciaAnexada).toBe(true);
       expect(state.equipos[0].estado).toBe('En mantenimiento');
       expect(state.incidencias).toHaveLength(1);
+      expect(String(state.incidencias[0].descripcion)).toContain(
+        'Batería inflada detectada al retornar'
+      );
     });
   });
 

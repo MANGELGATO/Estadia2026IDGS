@@ -161,11 +161,26 @@ export default function BitacoraPage() {
 
       const json = await res.json();
       if (json.success) {
-        setNotification({ 
-          text: devolucionIncidencia 
-            ? 'Devolución guardada, reservación marcada como Completada y se generó una incidencia técnica en Mantenimiento.' 
-            : 'Devolución registrada exitosamente. Reservación completada y equipo disponible para préstamo.', 
-          type: 'success' 
+        const finalStatus = json.equipoEstadoFinal || json.data?.equipoEstadoFinal;
+        let successMsg =
+          'Devolución registrada exitosamente. Reservación marcada como Completada.';
+        if (devolucionIncidencia) {
+          successMsg = json.incidenciaAnexada
+            ? 'Devolución guardada, reservación Completada y el reporte de falla se anexó a la incidencia abierta existente. El equipo quedó en "En mantenimiento".'
+            : 'Devolución guardada, reservación marcada como Completada y se generó una incidencia técnica en Mantenimiento. El equipo quedó en "En mantenimiento".';
+        } else if (finalStatus === 'En mantenimiento') {
+          successMsg =
+            'Devolución registrada y reservación Completada. El equipo permaneció en "En mantenimiento" porque tiene una incidencia técnica abierta.';
+        } else if (finalStatus === 'Reservado') {
+          successMsg =
+            'Devolución registrada y reservación Completada. El equipo quedó en estado "Reservado" por tener otra reservación futura aprobada.';
+        } else if (finalStatus === 'Disponible') {
+          successMsg =
+            'Devolución registrada exitosamente. Reservación completada y equipo disponible para préstamo.';
+        }
+        setNotification({
+          text: successMsg,
+          type: 'success',
         });
         setIsDevolucionModalOpen(false);
         setSelectedLogForReturn(null);

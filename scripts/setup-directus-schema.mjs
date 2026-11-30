@@ -108,6 +108,26 @@ const COLLECTIONS = [
     fields: [
       { field: 'id', type: 'string', schema: { is_primary_key: true, max_length: 64 }, meta: { interface: 'input', required: true } },
       { field: 'categoria_id', type: 'string', schema: { max_length: 64, is_nullable: false }, meta: { interface: 'select-dropdown-m2o', required: true } },
+      {
+        field: 'tipo_equipo',
+        type: 'string',
+        schema: { max_length: 40, default_value: 'Estándar' },
+        meta: {
+          interface: 'select-dropdown',
+          options: dropdownChoices([
+            'Estándar',
+            'Impresora 3D',
+            'Escáner 3D',
+            'CNC / Maquinado',
+            'Láser',
+            'Visor VR',
+            'Robótica',
+            'Dron',
+            'Cómputo',
+          ]),
+          note: 'Tipo funcional del equipo (permite identificar impresoras 3D explícitamente).',
+        },
+      },
       { field: 'nombre', type: 'string', schema: { max_length: 150, is_nullable: false }, meta: { interface: 'input', required: true } },
       { field: 'marca', type: 'string', schema: { max_length: 100 }, meta: { interface: 'input' } },
       { field: 'modelo', type: 'string', schema: { max_length: 100 }, meta: { interface: 'input' } },
@@ -244,7 +264,7 @@ const COLLECTIONS = [
         meta: {
           interface: 'select-dropdown',
           required: true,
-          options: dropdownChoices(['Pendiente', 'Aprobada', 'Rechazada', 'En uso', 'Completada']),
+          options: dropdownChoices(['Pendiente', 'Aprobada', 'Rechazada', 'Vencida', 'En uso', 'Completada']),
         },
       },
       { field: 'accesorios_incluidos', type: 'text', meta: { interface: 'input-multiline' } },
@@ -496,20 +516,27 @@ async function syncMissingFields(col) {
       continue;
     }
 
-    // Si es un campo select-dropdown y carece de opciones `choices`, actualizar metadatos
-    if (fieldDef.meta?.options?.choices && !existing.meta?.options?.choices) {
-      const patched = await api(
-        'PATCH',
-        `/fields/${encodeURIComponent(col.collection)}/${encodeURIComponent(fieldDef.field)}`,
-        { meta: { ...existing.meta, options: fieldDef.meta.options } }
-      );
-      if (!patched.ok) {
-        console.error(
-          `  [ERROR] No se pudieron actualizar opciones de "${col.collection}.${fieldDef.field}" (HTTP ${patched.status}).`
+    // Si es un campo select-dropdown, sincronizar opciones `choices` si faltan o cambiaron
+    if (fieldDef.meta?.options?.choices) {
+      const existingChoices = existing.meta?.options?.choices || [];
+      const existingValues = new Set(existingChoices.map((ch) => ch?.value));
+      const needsSync =
+        existingChoices.length === 0 ||
+        fieldDef.meta.options.choices.some((ch) => !existingValues.has(ch.value));
+      if (needsSync) {
+        const patched = await api(
+          'PATCH',
+          `/fields/${encodeURIComponent(col.collection)}/${encodeURIComponent(fieldDef.field)}`,
+          { meta: { ...existing.meta, options: fieldDef.meta.options } }
         );
-        process.exit(1);
+        if (!patched.ok) {
+          console.error(
+            `  [ERROR] No se pudieron actualizar opciones de "${col.collection}.${fieldDef.field}" (HTTP ${patched.status}).`
+          );
+          process.exit(1);
+        }
+        console.log(`    [CHOICES] ${col.collection}.${fieldDef.field} actualizado`);
       }
-      console.log(`    [CHOICES] ${col.collection}.${fieldDef.field} actualizado`);
     }
   }
 }

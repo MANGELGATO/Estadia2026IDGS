@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import {
+  findOverlappingActiveBitacoraLoanInDB,
   getReservacionesFromDB,
   getSystemConfigFromDB,
   updateReservacionInDB,
@@ -299,22 +300,40 @@ export async function PUT(req: NextRequest) {
             );
           });
 
-        const disponible =
-          allEquipos.find(
+        const candidates = [
+          ...allEquipos.filter(
             (e) =>
               e.status === 'Disponible' &&
               isCategoryMatch(e.category) &&
               !hasConflictInMemory(e.id)
-          ) ||
-          allEquipos.find(
+          ),
+          ...allEquipos.filter(
             (e) =>
-              (e.status === 'Reservado' || e.status === 'En uso') &&
+              e.status === 'Reservado' &&
               isCategoryMatch(e.category) &&
               !hasConflictInMemory(e.id)
-          );
-        if (disponible) {
-          resolvedEquipoId = disponible.id;
-          resolvedCodigo = disponible.inventoryNumber;
+          ),
+          ...allEquipos.filter(
+            (e) =>
+              e.status === 'En uso' &&
+              isCategoryMatch(e.category) &&
+              !hasConflictInMemory(e.id)
+          ),
+        ];
+
+        for (const candidate of candidates) {
+          if (candidate.status === 'En uso') {
+            const loanConflict = await findOverlappingActiveBitacoraLoanInDB({
+              equipoId: candidate.id,
+              fechaUso: targetFecha,
+              horaInicio: targetStart,
+              horaFin: targetEnd,
+            });
+            if (loanConflict) continue;
+          }
+          resolvedEquipoId = candidate.id;
+          resolvedCodigo = candidate.inventoryNumber;
+          break;
         }
       }
     }

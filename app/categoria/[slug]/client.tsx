@@ -5,7 +5,14 @@ import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
 import { DeviceItem } from '../../../lib/mockData';
 import { toYouTubeEmbedUrl } from '../../../lib/videoUrl';
-import { addDaysToYmd, getMexicoTodayYmd } from '../../../lib/dateMexico';
+import {
+  addDaysToYmd,
+  getMexicoTodayYmd,
+  getNextMexicoBusinessDayYmd,
+  isMexicoWeekendYmd,
+} from '../../../lib/dateMexico';
+import { fetchPublicSystemConfig } from '../../../lib/publicConfigClient';
+import { validateTimeRange } from '../../../lib/reservation';
 import { ArrowLeft, Lightbulb, Target, CheckCircle2, Box, Layers, Printer, Sparkles, AlertCircle } from 'lucide-react';
 import EquipmentCard from '../../components/EquipmentCard';
 import EquipmentDetailModal from '../../components/EquipmentDetailModal';
@@ -123,6 +130,27 @@ export default function CategoryPage({ params }: { params: Promise<{ slug: strin
 
   const devices = allDevices.filter(d => d.category === deviceCategory);
 
+  // Identificar explícitamente impresoras 3D (por `deviceType === 'Impresora 3D'` o nombre/modelo de impresora,
+  // excluyendo escáneres, fresadoras, tornos o módulos láser de Fabricación digital).
+  const is3DPrinterDevice = (d: DeviceItem): boolean => {
+    if (d.deviceType) {
+      return d.deviceType === 'Impresora 3D';
+    }
+    const text = `${d.name} ${d.model}`.toLowerCase();
+    return (
+      text.includes('impresora') ||
+      text.includes('3d printer') ||
+      text.includes('bambu') ||
+      text.includes('prusa')
+    );
+  };
+
+  const operativePrinters = devices.filter(
+    (d) =>
+      is3DPrinterDevice(d) &&
+      (d.status === 'Disponible' || d.status === 'Reservado' || d.status === 'En uso')
+  );
+
   const [selectedDetailsId, setSelectedDetailsId] = useState<string | null>(null);
   const [selectedReserveId, setSelectedReserveId]  = useState<string | null>(null);
   const [videoUrl, setVideoUrl] = useState<string>('');
@@ -131,6 +159,20 @@ export default function CategoryPage({ params }: { params: Promise<{ slug: strin
   const [printFolio, setPrintFolio] = useState('');
   const [printError, setPrintError] = useState<string | null>(null);
   const [isSubmittingPrint, setIsSubmittingPrint] = useState(false);
+  const [maxAdvanceDays, setMaxAdvanceDays] = useState(14);
+  const [maxReservationHours, setMaxReservationHours] = useState(2);
+
+  useEffect(() => {
+    let active = true;
+    fetchPublicSystemConfig().then((cfg) => {
+      if (!active) return;
+      setMaxAdvanceDays(cfg.maxAdvanceDays);
+      setMaxReservationHours(cfg.maxReservationHours);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     let isMounted = true;
@@ -442,31 +484,54 @@ export default function CategoryPage({ params }: { params: Promise<{ slug: strin
                           return;
                         }
                         setPrintError(null);
-                        setIsSubmittingPrint(true);
                         const fd = new FormData(e.currentTarget);
+                        const selectedPrinterId = String(fd.get('printerId') || '').trim();
+                        const fecha = String(fd.get('fecha') || '').trim();
+                        const horaInicio = String(fd.get('horaInicio') || '').trim();
+                        const horaFin = String(fd.get('horaFin') || '').trim();
                         const filamento = String(fd.get('filamento') || '');
                         const marcaColor = String(fd.get('marcaColor') || '').trim();
+                        const nombreArchivo = String(fd.get('nombreArchivo') || '').trim();
                         const notas = String(fd.get('notas') || '').trim();
                         const acceptPrivacy = fd.get('acceptPrivacy') === 'on';
-                        const operativeDevices = devices.filter(
-                          (d) =>
-                            d.status === 'Disponible' ||
-                            d.status === 'Reservado' ||
-                            d.status === 'En uso'
-                        );
+
                         const printerDevice =
-                          operativeDevices.find((d) => d.status === 'Disponible') ||
-                          operativeDevices[0];
+                          operativePrinters.find((d) => d.id === selectedPrinterId) ||
+                          operativePrinters.find((d) => d.status === 'Disponible') ||
+                          operativePrinters[0];
 
                         if (!printerDevice) {
                           setPrintError(
-                            'Actualmente no hay impresoras 3D operativas en el inventario para recibir solicitudes.'
+                            'Actualmente no hay impresoras 3D operativas registradas en el inventario para recibir solicitudes.'
                           );
-                          setIsSubmittingPrint(false);
                           return;
                         }
 
-                        const tomorrow = addDaysToYmd(getMexicoTodayYmd(), 1);
+                        if (!fecha || isMexicoWeekendYmd(fecha)) {
+                          setPrintError(
+                            'El taller de impresión 3D atiende de lunes a viernes. Selecciona un día hábil.'
+                          );
+                          return;
+                        }
+
+                        const rangeCheck = validateTimeRange(
+                          horaInicio,
+                          horaFin,
+                          maxReservationHours * 60
+                        );
+                        if (!rangeCheck.valid) {
+                          setPrintError(
+                            rangeCheck.reason === 'too-long'
+                              ? `La duración máxima por sesión es de ${maxReservationHours} hora(s).`
+                              : 'La hora de fin debe ser posterior a la hora de inicio.'
+                          );
+                          return;
+                        }
+
+                        setIsSubmittingPrint(true);
+                        const fileRefNote = nombreArchivo
+                          ? `Archivo de referencia (entrega presencial en USB): ${nombreArchivo}. `
+                          : '';
 
                         try {
                           const res = await fetch('/api/reservas', {
@@ -477,11 +542,12 @@ export default function CategoryPage({ params }: { params: Promise<{ slug: strin
                               userName: session?.user?.name || 'Investigador / Alumno PLAi',
                               userEmail: session?.user?.email || undefined,
                               userInstitution: 'Comunidad Maker PLAi',
-                              date: tomorrow,
-                              startTime: '10:00',
-                              endTime: '12:00',
+                              date: fecha,
+                              startTime: horaInicio,
+                              endTime: horaFin,
                               activity: `[IMPRESIÓN 3D - TRAE TU FILAMENTO] Material: ${filamento} (${marcaColor})`,
-                              notes: notas || `Impresión 3D con filamento ${filamento} (${marcaColor})`,
+                              notes:
+                                `${fileRefNote}${notas || `Impresión 3D con filamento ${filamento} (${marcaColor})`}`.trim(),
                               acceptPrivacy,
                             }),
                           });
@@ -526,10 +592,80 @@ export default function CategoryPage({ params }: { params: Promise<{ slug: strin
                           <span>{printError}</span>
                         </div>
                       )}
-                      <div className="flex flex-col gap-2">
-                        <label className="font-heading text-[0.9rem] font-bold text-navy">Archivo 3D (.stl, .obj, .3mf) *</label>
-                        <input name="archivo3d" type="file" accept=".stl,.obj,.3mf" className="w-full rounded-xl border border-black/[0.08] bg-white px-4 py-3 font-body text-[0.9rem] file:mr-4 file:rounded-full file:border-0 file:bg-plai/10 file:px-4 file:py-2 file:font-heading file:font-semibold file:text-plai" required />
+
+                      <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-900">
+                        <strong>Entrega del modelo 3D:</strong> Por seguridad y validación de laminado en vivo, tu archivo <code>.stl</code>, <code>.obj</code> o <code>.3mf</code> no se sube al servidor web; deberás traerlo en memoria USB (junto con tu bobina de filamento) el día de tu cita en el FabLab.
                       </div>
+
+                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                        <div className="flex flex-col gap-2">
+                          <label className="font-heading text-[0.9rem] font-bold text-navy">Impresora 3D *</label>
+                          <select
+                            name="printerId"
+                            required
+                            className="w-full cursor-pointer rounded-xl border border-black/[0.08] bg-white px-4 py-3 font-body text-[0.9rem] text-navy outline-none focus:border-plai"
+                          >
+                            {operativePrinters.length > 0 ? (
+                              operativePrinters.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.name} ({p.inventoryNumber}) — {p.status}
+                                </option>
+                              ))
+                            ) : (
+                              <option value="">No hay impresoras 3D operativas disponibles</option>
+                            )}
+                          </select>
+                        </div>
+                        <div className="flex flex-col gap-2">
+                          <label className="font-heading text-[0.9rem] font-bold text-navy">Nombre del archivo 3D (referencia)</label>
+                          <input
+                            name="nombreArchivo"
+                            type="text"
+                            placeholder="Ej. carcasa_sensor_v2.stl (traer en USB)"
+                            className="w-full rounded-xl border border-black/[0.08] bg-white px-4 py-3 font-body text-[0.9rem] text-navy outline-none focus:border-plai"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                        <div className="flex flex-col gap-2">
+                          <label className="font-heading text-[0.9rem] font-bold text-navy">Fecha deseada (Lun–Vie) *</label>
+                          <input
+                            name="fecha"
+                            type="date"
+                            required
+                            defaultValue={getNextMexicoBusinessDayYmd()}
+                            min={getMexicoTodayYmd()}
+                            max={addDaysToYmd(getMexicoTodayYmd(), maxAdvanceDays)}
+                            className="w-full rounded-xl border border-black/[0.08] bg-white px-4 py-3 font-body text-[0.9rem] text-navy outline-none focus:border-plai"
+                          />
+                        </div>
+                        <div className="flex flex-col gap-2">
+                          <label className="font-heading text-[0.9rem] font-bold text-navy">Hora inicio *</label>
+                          <input
+                            name="horaInicio"
+                            type="time"
+                            required
+                            defaultValue="10:00"
+                            min="09:00"
+                            max="18:00"
+                            className="w-full rounded-xl border border-black/[0.08] bg-white px-4 py-3 font-body text-[0.9rem] text-navy outline-none focus:border-plai"
+                          />
+                        </div>
+                        <div className="flex flex-col gap-2">
+                          <label className="font-heading text-[0.9rem] font-bold text-navy">Hora fin (máx. {maxReservationHours} h) *</label>
+                          <input
+                            name="horaFin"
+                            type="time"
+                            required
+                            defaultValue="12:00"
+                            min="09:30"
+                            max="19:00"
+                            className="w-full rounded-xl border border-black/[0.08] bg-white px-4 py-3 font-body text-[0.9rem] text-navy outline-none focus:border-plai"
+                          />
+                        </div>
+                      </div>
+
                       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                         <div className="flex flex-col gap-2">
                           <label className="font-heading text-[0.9rem] font-bold text-navy">Filamento que traerás *</label>
@@ -558,9 +694,9 @@ export default function CategoryPage({ params }: { params: Promise<{ slug: strin
                           defaultChecked={false}
                           className="size-4 cursor-pointer accent-[#ed8d1b]"
                         />
-                        <span>Acepto el Aviso de Privacidad institucional y el compromiso de llevar mi propia bobina de filamento.</span>
+                        <span>Acepto el Aviso de Privacidad institucional y el compromiso de llevar mi archivo 3D en USB y mi propia bobina de filamento.</span>
                       </label>
-                      <button type="submit" disabled={isSubmittingPrint} className="mt-2 cursor-pointer self-start rounded-xl bg-[#ed8d1b] px-6 py-3 font-heading text-base font-bold text-white transition-all hover:-translate-y-0.5 hover:bg-[#d67a10] shadow-md disabled:opacity-60">
+                      <button type="submit" disabled={isSubmittingPrint || operativePrinters.length === 0} className="mt-2 cursor-pointer self-start rounded-xl bg-[#ed8d1b] px-6 py-3 font-heading text-base font-bold text-white transition-all hover:-translate-y-0.5 hover:bg-[#d67a10] shadow-md disabled:opacity-60">
                         {isSubmittingPrint ? 'Registrando solicitud...' : 'Enviar Solicitud de Impresión (Trae tu Filamento)'}
                       </button>
                     </form>

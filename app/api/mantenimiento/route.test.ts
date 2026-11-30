@@ -31,7 +31,13 @@ const state = {
   equipos: [] as MockEquipo[],
   incidencias: [] as MockIncidencia[],
   bitacora_uso: [] as { id: string; equipo_id: string; estado_prestamo: string }[],
-  reservaciones: [] as { id: string; equipo_id: string; estado: string }[],
+  reservaciones: [] as {
+    id: string;
+    equipo_id: string;
+    estado: string;
+    fecha_uso?: string;
+    hora_fin?: string;
+  }[],
 };
 
 vi.mock('../../../lib/directus', async (importOriginal) => {
@@ -247,5 +253,59 @@ describe('/api/mantenimiento — Máquina de estados de incidencias y equipos', 
     expect(reopenRes.status).toBe(409);
     expect(state.equipos[0].estado).toBe('Reservado');
     expect(state.incidencias[0].estado).toBe('Resuelta');
+  });
+
+  it('al resolver la última incidencia de un equipo "En mantenimiento" con una reservación futura aprobada, lo pasa a "Reservado" en vez de dejarlo atorado', async () => {
+    state.equipos[0].estado = 'En mantenimiento';
+    state.reservaciones.push({
+      id: 'res-futura',
+      equipo_id: 'eq-1',
+      estado: 'Aprobada',
+      fecha_uso: '2099-05-10',
+      hora_fin: '14:00',
+    });
+    state.incidencias.push({
+      id: 'inc-open',
+      folio: 'INC-002',
+      equipo_id: 'eq-1',
+      codigo_plai: 'PLAI-01',
+      equipo_nombre: 'Meta Quest 3 #1',
+      estado: 'En reparación',
+    });
+
+    const resolveRes = await PUT(
+      new NextRequest('http://localhost:3000/api/mantenimiento', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'inc-open', estado: 'Resuelta' }),
+      })
+    );
+    expect(resolveRes.status).toBe(200);
+    expect(state.equipos[0].estado).toBe('Reservado');
+  });
+
+  it('permite pasar un equipo "Reservado" con reservación ya vencida a "En mantenimiento" al registrar una incidencia', async () => {
+    state.equipos[0].estado = 'Reservado';
+    state.reservaciones.push({
+      id: 'res-expirada',
+      equipo_id: 'eq-1',
+      estado: 'Aprobada',
+      fecha_uso: '2020-01-10',
+      hora_fin: '12:00',
+    });
+
+    const createRes = await POST(
+      new NextRequest('http://localhost:3000/api/mantenimiento', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          codigoPlai: 'PLAI-01',
+          tipoFalla: 'Hardware',
+          descripcion: 'Conector USB dañado tras revisión.',
+        }),
+      })
+    );
+    expect(createRes.status).toBe(201);
+    expect(state.equipos[0].estado).toBe('En mantenimiento');
   });
 });

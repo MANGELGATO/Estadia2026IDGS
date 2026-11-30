@@ -5,32 +5,24 @@ import Link from 'next/link';
 import Image from 'next/image';
 import { MapPin, MessageCircle } from 'lucide-react';
 import PrivacyPolicyModal from './PrivacyPolicyModal';
+import { DEFAULT_PUBLIC_CONFIG, fetchPublicSystemConfig } from '../../lib/publicConfigClient';
 
 export default function Footer() {
   const [isPrivacyOpen, setIsPrivacyOpen] = useState(false);
-  const [labName, setLabName] = useState('SOLUCIONES PLAi');
+  const [labName, setLabName] = useState(DEFAULT_PUBLIC_CONFIG.labName);
   const [labLocation, setLabLocation] = useState(
     'C. Independencia 55, Guadalajara, Jalisco, Ciudad Creativa Digital'
   );
-  const [adminEmail, setAdminEmail] = useState('plai.ayuda@plai.mx');
+  const [adminEmail, setAdminEmail] = useState(DEFAULT_PUBLIC_CONFIG.adminEmail);
 
   useEffect(() => {
     let active = true;
-    fetch('/api/configuracion?scope=public')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((json) => {
-        if (!active || !json?.data) return;
-        if (typeof json.data.labName === 'string' && json.data.labName.trim()) {
-          setLabName(json.data.labName.trim());
-        }
-        if (typeof json.data.labLocation === 'string' && json.data.labLocation.trim()) {
-          setLabLocation(json.data.labLocation.trim());
-        }
-        if (typeof json.data.adminEmail === 'string' && json.data.adminEmail.trim()) {
-          setAdminEmail(json.data.adminEmail.trim());
-        }
-      })
-      .catch(() => {});
+    fetchPublicSystemConfig().then((cfg) => {
+      if (!active) return;
+      setLabName(cfg.labName);
+      setLabLocation(cfg.labLocation);
+      setAdminEmail(cfg.adminEmail);
+    });
     return () => {
       active = false;
     };

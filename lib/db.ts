@@ -1,6 +1,6 @@
 import { directus, DirectusError } from './directus';
 import { generateEntityId } from './folio';
-import { isMexicoDateTimePast, mexicoLocalToUtcIso } from './dateMexico';
+import { getMexicoTodayYmd, isMexicoDateTimePast, mexicoLocalToUtcIso } from './dateMexico';
 import { extractMediaFileId, deleteDirectusMediaFile } from './directusMedia';
 import {
   normalizeReservacionTipo,
@@ -102,7 +102,7 @@ const VALID_EQUIPO_TRANSITIONS: Record<DeviceItem['status'], DeviceItem['status'
   Disponible: ['Reservado', 'En uso', 'En mantenimiento', 'Fuera de servicio', 'No disponible'],
   Reservado: ['Reservado', 'En uso', 'Disponible', 'En mantenimiento'],
   'En uso': ['Disponible', 'Reservado', 'En mantenimiento'],
-  'En mantenimiento': ['Disponible', 'Fuera de servicio', 'No disponible'],
+  'En mantenimiento': ['Disponible', 'Reservado', 'Fuera de servicio', 'No disponible'],
   'Fuera de servicio': ['En mantenimiento', 'Disponible', 'No disponible'],
   'No disponible': ['Disponible', 'En mantenimiento', 'Fuera de servicio'],
 };
@@ -157,6 +157,7 @@ export async function findOverlappingEquipmentReservationInDB(params: {
 
   const rows = await directus.getItems<ReservacionRow>('reservaciones', {
     'filter[equipo_id][_eq]': params.equipoId,
+    'filter[fecha_uso][_eq]': targetDate,
   });
 
   const normalizedRequester = params.sameUserEmail?.trim().toLowerCase();
@@ -187,7 +188,7 @@ export async function findOverlappingEquipmentReservationInDB(params: {
 /**
  * Busca si un espacio físico (`tipo === 'espacio'`) ya tiene otra solicitud `Aprobada` o `En uso`
  * en la misma fecha con horario traslapado, O si existe un curso/visita institucional (`tipo === 'curso'`)
- * aprobado o en uso que ocupe las instalaciones en ese mismo horario.
+ * aprobado o en uso que ocupe ese mismo espacio o todo el laboratorio en ese horario.
  */
 export async function findOverlappingSpaceReservationInDB(params: {
   spaceKey: string;
@@ -200,7 +201,9 @@ export async function findOverlappingSpaceReservationInDB(params: {
   const targetDate = String(params.fechaUso || '').split('T')[0];
   if (!cleanSpaceKey || !targetDate) return null;
 
-  const rows = await directus.getItems<ReservacionRow>('reservaciones', {});
+  const rows = await directus.getItems<ReservacionRow>('reservaciones', {
+    'filter[fecha_uso][_eq]': targetDate,
+  });
 
   for (const r of rows) {
     if (params.excludeReservaId && r.id === params.excludeReservaId) continue;
@@ -210,7 +213,13 @@ export async function findOverlappingSpaceReservationInDB(params: {
     const rowDate = String(r.fecha_uso || '').split('T')[0];
     if (rowDate !== targetDate) continue;
     if (r.estado === 'Aprobada' && isMexicoDateTimePast(rowDate, r.hora_fin)) continue;
-    if (rowTipo === 'espacio' && extractSpaceKey(r) !== cleanSpaceKey) continue;
+
+    const rowSpaceKey = extractSpaceKey(r);
+    if (rowTipo === 'espacio' && rowSpaceKey !== cleanSpaceKey) continue;
+    // Si el curso especifica un espacio concreto (ESPACIO-...), solo bloquea ese mismo espacio;
+    // si es una visita general sin espacio concreto, bloquea cualquier espacio.
+    if (rowTipo === 'curso' && rowSpaceKey && rowSpaceKey !== cleanSpaceKey) continue;
+
     if (timeRangesOverlap(params.horaInicio, params.horaFin, r.hora_inicio, r.hora_fin)) {
       return r;
     }
@@ -221,17 +230,23 @@ export async function findOverlappingSpaceReservationInDB(params: {
 /**
  * Busca si un curso o visita institucional (`tipo === 'curso'`) se traslapa con cualquier otro
  * curso/visita o solicitud de espacio físico `Aprobada` o `En uso` en la misma fecha y horario.
+ * Si se indica `spaceKey` (espacio específico), solo entra en conflicto con ese mismo espacio
+ * o con cursos generales sin espacio acotado.
  */
 export async function findOverlappingCourseReservationInDB(params: {
   fechaUso: string;
   horaInicio: string;
   horaFin: string;
+  spaceKey?: string;
   excludeReservaId?: string;
 }): Promise<ReservacionRow | null> {
   const targetDate = String(params.fechaUso || '').split('T')[0];
   if (!targetDate) return null;
+  const cleanSpaceKey = (params.spaceKey || '').trim().toUpperCase();
 
-  const rows = await directus.getItems<ReservacionRow>('reservaciones', {});
+  const rows = await directus.getItems<ReservacionRow>('reservaciones', {
+    'filter[fecha_uso][_eq]': targetDate,
+  });
 
   for (const r of rows) {
     if (params.excludeReservaId && r.id === params.excludeReservaId) continue;
@@ -241,6 +256,13 @@ export async function findOverlappingCourseReservationInDB(params: {
     const rowDate = String(r.fecha_uso || '').split('T')[0];
     if (rowDate !== targetDate) continue;
     if (r.estado === 'Aprobada' && isMexicoDateTimePast(rowDate, r.hora_fin)) continue;
+
+    if (cleanSpaceKey) {
+      const rowSpaceKey = extractSpaceKey(r);
+      // Si ambos especifican espacios diferentes, no hay conflicto
+      if (rowSpaceKey && rowSpaceKey !== cleanSpaceKey) continue;
+    }
+
     if (timeRangesOverlap(params.horaInicio, params.horaFin, r.hora_inicio, r.hora_fin)) {
       return r;
     }
@@ -251,7 +273,9 @@ export async function findOverlappingCourseReservationInDB(params: {
 /**
  * Comprueba si un equipo tiene un préstamo actualmente `Activo` en la bitácora cuyo rango
  * `[fecha_entrega, fecha_devolucion_estimada]` se traslapa con el horario solicitado.
- * Permite aprobar reservaciones futuras para un equipo prestado hoy si sus horarios no se empalman.
+ * - Si el préstamo activo YA VENCIÓ (`fecha_devolucion_estimada <= ahora`) y el equipo aún no ha sido
+ *   devuelto, se trata como préstamo abierto indefinidamente hasta su devolución física.
+ * - Si el préstamo activo está vigente y termina antes de una reservación futura, permite aprobarla.
  */
 export async function findOverlappingActiveBitacoraLoanInDB(params: {
   equipoId: string;
@@ -272,6 +296,7 @@ export async function findOverlappingActiveBitacoraLoanInDB(params: {
   const targetEndMs = new Date(
     mexicoLocalToUtcIso(targetDate, String(params.horaFin || '20:00').slice(0, 5))
   ).getTime();
+  const nowMs = Date.now();
 
   for (const loan of activeLoans) {
     if (!loan.fecha_entrega || !loan.fecha_devolucion_estimada) {
@@ -286,6 +311,11 @@ export async function findOverlappingActiveBitacoraLoanInDB(params: {
       Number.isNaN(targetStartMs) ||
       Number.isNaN(targetEndMs)
     ) {
+      return loan;
+    }
+    // Si el préstamo activo ya excedió su hora estimada de devolución sin cerrarse,
+    // el equipo sigue físicamente fuera con retorno incierto -> bloquear nuevas aprobaciones.
+    if (loanEndMs <= nowMs) {
       return loan;
     }
     if (loanStartMs < targetEndMs && targetStartMs < loanEndMs) {
@@ -309,13 +339,24 @@ export async function hasActiveBitacoraLoanInDB(equipoId: string): Promise<boole
 }
 
 /**
- * Comprueba si un equipo tiene alguna reservación vigente (`Aprobada` o `En uso`).
+ * Comprueba si un equipo tiene alguna reservación vigente (`En uso` o `Aprobada` cuyo horario aún no vence).
+ * Ignora reservaciones `Aprobada` ya vencidas para no bloquear edición ni mantenimiento mientras
+ * nadie haya abierto el módulo de Reservaciones.
  */
 export async function hasActiveReservacionForEquipoInDB(equipoId: string): Promise<boolean> {
   const reservas = await directus.getItems<ReservacionRow>('reservaciones', {
     'filter[equipo_id][_eq]': equipoId,
   });
-  return reservas.some((r) => r.estado === 'Aprobada' || r.estado === 'En uso');
+  return reservas.some((r) => {
+    if (r.estado === 'En uso') return true;
+    if (r.estado === 'Aprobada') {
+      if (!r.fecha_uso || !/^\d{4}-\d{2}-\d{2}/.test(String(r.fecha_uso))) {
+        return true;
+      }
+      return !isMexicoDateTimePast(r.fecha_uso, r.hora_fin);
+    }
+    return false;
+  });
 }
 
 /**
@@ -441,6 +482,7 @@ export async function cleanupOrphanMediaIfUnused(imageUrl?: string | null): Prom
 interface EquipoRow {
   id: string;
   categoria_id: string;
+  tipo_equipo?: string | null;
   nombre: string;
   marca: string;
   modelo: string;
@@ -472,6 +514,7 @@ export function mapRowToDeviceItem(row: EquipoRow): DeviceItem {
     id: row.id,
     name: row.nombre,
     category,
+    deviceType: row.tipo_equipo || undefined,
     brand: row.marca,
     model: row.modelo,
     storage: row.almacenamiento || 'N/A',
@@ -491,10 +534,44 @@ export function mapRowToDeviceItem(row: EquipoRow): DeviceItem {
 
 /**
  * Lectura estrictamente de solo lectura del inventario de equipos en Directus.
- * Nunca dispara escrituras secundarias (expiraciones o mutaciones) desde el GET público.
+ * - Nunca dispara escrituras secundarias desde el GET público.
+ * - Si un equipo aparece "Reservado" pero TODAS sus reservaciones "Aprobada" ya vencieron
+ *   en `America/Mexico_City`, proyecta su estado en memoria como "Disponible" para no mostrar
+ *   falsos ocupados en el catálogo aunque nadie haya abierto el panel de Reservaciones.
  */
 export async function getEquiposFromDB(): Promise<DeviceItem[]> {
   const rows = await directus.getItems<EquipoRow>('equipos', { sort: 'nombre' });
+  const reservedRows = rows.filter((r) => r.estado === 'Reservado');
+
+  if (reservedRows.length > 0) {
+    try {
+      const approved = await directus.getItems<ReservacionRow>('reservaciones', {
+        'filter[estado][_eq]': 'Aprobada',
+      });
+      if (approved.length > 0) {
+        const byEquipo = new Map<string, ReservacionRow[]>();
+        for (const res of approved) {
+          if (!res.equipo_id) continue;
+          const list = byEquipo.get(res.equipo_id) ?? [];
+          list.push(res);
+          byEquipo.set(res.equipo_id, list);
+        }
+        for (const eq of reservedRows) {
+          const eqApprovals = byEquipo.get(eq.id);
+          if (
+            eqApprovals &&
+            eqApprovals.length > 0 &&
+            eqApprovals.every((r) => isMexicoDateTimePast(r.fecha_uso, r.hora_fin))
+          ) {
+            eq.estado = 'Disponible';
+          }
+        }
+      }
+    } catch {
+      // Solo lectura: no interrumpir catálogo si reservaciones no responde en un mock parcial
+    }
+  }
+
   return rows.map(mapRowToDeviceItem);
 }
 
@@ -534,7 +611,14 @@ export async function insertEquipoInDB(item: DeviceItem): Promise<DeviceItem> {
   } else if (item.status !== previous.estado) {
     // Edición de equipo existente con cambio de estado: validar contra la máquina de estados
     // sin ejecutar un PATCH previo separado (upsertItem persiste el estado en una sola petición).
-    if (previous.estado === 'En uso' || previous.estado === 'Reservado') {
+    const hasLoanNow = await hasActiveBitacoraLoanInDB(item.id);
+    const hasActiveReservaNow = await hasActiveReservacionForEquipoInDB(item.id);
+    // Si el equipo estaba "Reservado" pero ya no tiene ninguna reservación vigente ni préstamo activo
+    // (p. ej. porque su aprobación venció y nadie abrió Reservaciones), permitir editar su estado manual.
+    const isStaleReserved =
+      previous.estado === 'Reservado' && !hasLoanNow && !hasActiveReservaNow;
+
+    if (previous.estado === 'En uso' || (previous.estado === 'Reservado' && !isStaleReserved)) {
       throw new EquipoStateConflictError(
         `El equipo ${previous.codigo_plai} se encuentra actualmente "${previous.estado}" y su estado solo puede cambiarse desde Reservaciones o Bitácora. Recarga la página para ver el estado actualizado antes de editar.`
       );
@@ -546,10 +630,7 @@ export async function insertEquipoInDB(item: DeviceItem): Promise<DeviceItem> {
       );
     }
 
-    if (
-      (await hasActiveBitacoraLoanInDB(item.id)) ||
-      (await hasActiveReservacionForEquipoInDB(item.id))
-    ) {
+    if (hasLoanNow || hasActiveReservaNow) {
       throw new EquipoStateConflictError(
         `El equipo ${previous.codigo_plai} tiene una reservación aprobada o un préstamo activo y su estado no puede editarse manualmente. Recarga la página para ver el estado actualizado antes de editar.`
       );
@@ -584,6 +665,7 @@ export async function insertEquipoInDB(item: DeviceItem): Promise<DeviceItem> {
     await directus.upsertItem<EquipoRow>('equipos', item.id, {
       id: item.id,
       categoria_id: categoriaId,
+      ...(item.deviceType ? { tipo_equipo: item.deviceType } : {}),
       nombre: item.name,
       marca: item.brand,
       modelo: item.model,
@@ -621,11 +703,15 @@ export async function deleteEquipoInDB(id: string): Promise<boolean> {
     return false;
   }
 
+  const hasLoan = await hasActiveBitacoraLoanInDB(id);
+  const hasActiveReserva = await hasActiveReservacionForEquipoInDB(id);
+  const isStaleReserved = existing.estado === 'Reservado' && !hasLoan && !hasActiveReserva;
+
   if (
     existing.estado === 'En uso' ||
-    existing.estado === 'Reservado' ||
-    (await hasActiveBitacoraLoanInDB(id)) ||
-    (await hasActiveReservacionForEquipoInDB(id))
+    (existing.estado === 'Reservado' && !isStaleReserved) ||
+    hasLoan ||
+    hasActiveReserva
   ) {
     throw new EquipoStateConflictError(
       `No se puede eliminar el equipo ${existing.codigo_plai} porque se encuentra "${existing.estado}" o tiene un préstamo/reservación vigente.`
@@ -1000,7 +1086,7 @@ export async function updateBitacoraDevolucionInDB(
     incidenciaGenerada?: boolean;
     adminRecibe: string;
   }
-): Promise<BitacoraItem | null> {
+): Promise<(BitacoraItem & { equipoEstadoFinal?: DeviceItem['status'] }) | null> {
   const existingLog = await directus.getItemById<BitacoraRow>('bitacora_uso', id);
   if (!existingLog) {
     return null;
@@ -1035,6 +1121,8 @@ export async function updateBitacoraDevolucionInDB(
     admin_recibe: devolucion.adminRecibe,
   };
 
+  let equipoEstadoFinal: DeviceItem['status'] | undefined;
+
   if (mergedRow.equipo_id) {
     // Solo libera el equipo si actualmente está "En uso" y no quedan otros préstamos activos
     const stillHasActiveLoan = await hasActiveBitacoraLoanInDB(mergedRow.equipo_id);
@@ -1049,7 +1137,12 @@ export async function updateBitacoraDevolucionInDB(
           allowFrom: ['En uso'],
           contextLabel: 'devolución en bitácora',
         });
+        equipoEstadoFinal = nuevoEstadoEquipo;
+      } else if (currentEq) {
+        equipoEstadoFinal = currentEq.estado;
       }
+    } else {
+      equipoEstadoFinal = 'En uso';
     }
 
     // Completar EXCLUSIVAMENTE la reservación vinculada a esta entrada de bitácora
@@ -1081,7 +1174,10 @@ export async function updateBitacoraDevolucionInDB(
     }
   }
 
-  return mapBitacoraRow(mergedRow);
+  return {
+    ...mapBitacoraRow(mergedRow),
+    ...(equipoEstadoFinal ? { equipoEstadoFinal } : {}),
+  };
 }
 
 // ====================================================================
@@ -1105,7 +1201,7 @@ export interface ReservacionItem {
   horaInicio: string;
   horaFin: string;
   actividad: string;
-  estado: 'Pendiente' | 'Aprobada' | 'Rechazada' | 'En uso' | 'Completada';
+  estado: 'Pendiente' | 'Aprobada' | 'Rechazada' | 'Vencida' | 'En uso' | 'Completada';
   accesoriosIncluidos?: string;
   condicionSalida?: string;
   observacionesAdmin?: string;
@@ -1139,8 +1235,8 @@ interface ReservacionRow {
 
 /**
  * Procesa automáticamente reservaciones cuyo horario ya venció en `America/Mexico_City`:
- * - `Pendiente` (cualquier tipo): pasa a `Rechazada` (nunca fue aprobada a tiempo) y si es curso pasa a `Cancelado`.
- * - `Aprobada` de `tipo === 'equipo'`: pasa a `Rechazada` (no acudió por el equipo) y libera el equipo si aplica.
+ * - `Pendiente` (cualquier tipo): pasa a `Vencida` (nunca fue aprobada a tiempo) y si es curso pasa a `Cancelado`.
+ * - `Aprobada` de `tipo === 'equipo'`: pasa a `Vencida` (no acudió por el equipo) y libera el equipo si aplica.
  * - `Aprobada` de `tipo === 'espacio'` o `tipo === 'curso'`: pasa a `Completada` (y `Finalizado` en `cursos_agenda`)
  *   porque los espacios y cursos aprobados no pasan por entrega física en Bitácora; nunca se marcan como Cancelado/Rechazada.
  */
@@ -1164,13 +1260,13 @@ export async function expireOverdueApprovedReservationsInDB(
           : `${r.observaciones_admin} ${noteSuffix}`
         : noteSuffix;
 
-      r.estado = 'Rechazada';
+      r.estado = 'Vencida';
       r.observaciones_admin = nextObs;
       expiredCount++;
 
       await directus
         .updateItem<ReservacionRow>('reservaciones', r.id, {
-          estado: 'Rechazada',
+          estado: 'Vencida',
           observaciones_admin: nextObs,
         })
         .catch(() => {});
@@ -1225,7 +1321,7 @@ export async function expireOverdueApprovedReservationsInDB(
       continue;
     }
 
-    // tipo === 'equipo' en estado 'Aprobada' sin recolección
+    // tipo === 'equipo' en estado 'Aprobada' sin recolección -> Vencida (no Rechazada)
     const noteSuffix = '[Vencida automáticamente: horario concluido sin recolección]';
     const nextObs = r.observaciones_admin
       ? r.observaciones_admin.includes(noteSuffix)
@@ -1233,13 +1329,13 @@ export async function expireOverdueApprovedReservationsInDB(
         : `${r.observaciones_admin} ${noteSuffix}`
       : noteSuffix;
 
-    r.estado = 'Rechazada';
+    r.estado = 'Vencida';
     r.observaciones_admin = nextObs;
     expiredCount++;
 
     await directus
       .updateItem<ReservacionRow>('reservaciones', r.id, {
-        estado: 'Rechazada',
+        estado: 'Vencida',
         observaciones_admin: nextObs,
       })
       .catch(() => {});
@@ -1398,13 +1494,14 @@ export async function updateReservacionInDB(
     (effectiveTipo === 'espacio' || effectiveTipo === 'curso') &&
     (nextEstado === 'Aprobada' || nextEstado === 'En uso')
   ) {
+    const resolvedSpaceKey = extractSpaceKey({
+      codigo_plai_asignado: update.codigoPlaiAsignado ?? existing.codigo_plai_asignado,
+      actividad: update.actividad ?? existing.actividad,
+    });
     const overlapping =
       effectiveTipo === 'espacio'
         ? await findOverlappingSpaceReservationInDB({
-            spaceKey: extractSpaceKey({
-              codigo_plai_asignado: update.codigoPlaiAsignado ?? existing.codigo_plai_asignado,
-              actividad: update.actividad ?? existing.actividad,
-            }),
+            spaceKey: resolvedSpaceKey,
             fechaUso: effectiveFechaUso,
             horaInicio: effectiveHoraInicio,
             horaFin: effectiveHoraFin,
@@ -1414,6 +1511,7 @@ export async function updateReservacionInDB(
             fechaUso: effectiveFechaUso,
             horaInicio: effectiveHoraInicio,
             horaFin: effectiveHoraFin,
+            spaceKey: resolvedSpaceKey || undefined,
             excludeReservaId: id,
           });
     if (overlapping) {
@@ -1446,21 +1544,22 @@ export async function updateReservacionInDB(
     }
 
     if (nextEstado === 'Aprobada') {
+      // Validar SIEMPRE contra préstamos activos (incluso al editar horario de una reserva ya Aprobada)
+      const overlappingLoan = await findOverlappingActiveBitacoraLoanInDB({
+        equipoId: targetEquipoId,
+        fechaUso: effectiveFechaUso,
+        horaInicio: effectiveHoraInicio,
+        horaFin: effectiveHoraFin,
+      });
+      if (overlappingLoan) {
+        throw new EquipoStateConflictError(
+          'El equipo seleccionado tiene un préstamo activo o vencido en bitácora que impide aprobar ese horario.'
+        );
+      }
+
       const alreadyApprovedSameDevice =
         prevEstado === 'Aprobada' && existing.equipo_id === targetEquipoId;
       if (!alreadyApprovedSameDevice) {
-        const overlappingLoan = await findOverlappingActiveBitacoraLoanInDB({
-          equipoId: targetEquipoId,
-          fechaUso: effectiveFechaUso,
-          horaInicio: effectiveHoraInicio,
-          horaFin: effectiveHoraFin,
-        });
-        if (overlappingLoan) {
-          throw new EquipoStateConflictError(
-            'El equipo seleccionado tiene un préstamo activo en bitácora que se traslapa con el horario solicitado.'
-          );
-        }
-
         const currentTargetEq = await directus.getItemById<EquipoRow>('equipos', targetEquipoId);
         if (!currentTargetEq) {
           throw new EquipoStateConflictError('El equipo seleccionado no existe en el inventario.');
@@ -1499,11 +1598,53 @@ export async function updateReservacionInDB(
       const alreadyInUseSameDevice =
         prevEstado === 'En uso' && existing.equipo_id === targetEquipoId;
       if (!alreadyInUseSameDevice) {
+        const todayMexico = getMexicoTodayYmd();
+        if (effectiveFechaUso && effectiveFechaUso !== todayMexico) {
+          throw new EquipoStateConflictError(
+            effectiveFechaUso > todayMexico
+              ? `Solo se puede entregar el equipo el día programado de la reservación (${effectiveFechaUso}). Si deseas entregarlo hoy, primero actualiza la fecha de la reservación.`
+              : `No se puede registrar la entrega de una reservación con fecha pasada (${effectiveFechaUso}).`
+          );
+        }
+
         if (await hasActiveBitacoraLoanInDB(targetEquipoId)) {
           throw new EquipoStateConflictError(
             'El equipo seleccionado ya tiene un préstamo activo en bitácora.'
           );
         }
+
+        // Verificar que entregar "ahora" hasta `horaFin` no se traslape con otra reservación Aprobada hoy
+        const nowMs = Date.now();
+        const estReturnMs = new Date(
+          mexicoLocalToUtcIso(effectiveFechaUso, effectiveHoraFin)
+        ).getTime();
+        const todaysApprovals = await directus.getItems<ReservacionRow>('reservaciones', {
+          'filter[equipo_id][_eq]': targetEquipoId,
+          'filter[estado][_eq]': 'Aprobada',
+          'filter[fecha_uso][_eq]': effectiveFechaUso,
+        });
+        const conflictsWithOtherToday = todaysApprovals.find((r) => {
+          if (r.id === id) return false;
+          const resDate = String(r.fecha_uso || '').split('T')[0];
+          if (resDate !== effectiveFechaUso) return false;
+          if (isMexicoDateTimePast(resDate, r.hora_fin)) return false;
+          const rStartMs = new Date(
+            mexicoLocalToUtcIso(resDate, String(r.hora_inicio || '08:00').slice(0, 5))
+          ).getTime();
+          const rEndMs = new Date(
+            mexicoLocalToUtcIso(resDate, String(r.hora_fin || '20:00').slice(0, 5))
+          ).getTime();
+          if (Number.isNaN(estReturnMs) || Number.isNaN(rStartMs) || Number.isNaN(rEndMs)) {
+            return false;
+          }
+          return nowMs < rEndMs && rStartMs < estReturnMs;
+        });
+        if (conflictsWithOtherToday) {
+          throw new EquipoStateConflictError(
+            `No se puede entregar este equipo en este momento porque entra en conflicto con otra reservación aprobada hoy (${conflictsWithOtherToday.folio}, ${String(conflictsWithOtherToday.hora_inicio).slice(0, 5)}-${String(conflictsWithOtherToday.hora_fin).slice(0, 5)}).`
+          );
+        }
+
         // Si esta misma reservación ya estaba Aprobada con ese equipo, transiciona Reservado -> En uso.
         // De lo contrario, exige que el equipo esté Disponible para no apropiarse de la reserva de otro usuario.
         const ownedReservation = prevEstado === 'Aprobada' && existing.equipo_id === targetEquipoId;
@@ -1667,15 +1808,16 @@ export async function insertIncidenciaInDB(incidencia: IncidenciaItem): Promise<
     }
 
     if (incidencia.estado !== 'Resuelta') {
-      // Solo transicionar a "En mantenimiento" si el equipo está libre (Disponible / Fuera de servicio)
-      // y sin préstamo ni reservación vigente. Si ya está "En uso" o "Reservado", se registra el
-      // reporte sin corromper ni interrumpir el préstamo/reserva en curso.
+      // Solo transicionar a "En mantenimiento" si el equipo está libre (Disponible, Fuera de servicio
+      // o un "Reservado" caducado sin reservación vigente) y sin préstamo ni reservación activa.
       const hasLoan = await hasActiveBitacoraLoanInDB(incidencia.equipoId);
       const hasReserva = await hasActiveReservacionForEquipoInDB(incidencia.equipoId);
       if (
         !hasLoan &&
         !hasReserva &&
-        (currentEq.estado === 'Disponible' || currentEq.estado === 'Fuera de servicio')
+        (currentEq.estado === 'Disponible' ||
+          currentEq.estado === 'Fuera de servicio' ||
+          currentEq.estado === 'Reservado')
       ) {
         shouldMoveToMaintenance = true;
       }
@@ -1701,7 +1843,7 @@ export async function insertIncidenciaInDB(incidencia: IncidenciaItem): Promise<
 
   if (shouldMoveToMaintenance && incidencia.equipoId) {
     await transitionEquipoStatusInDB(incidencia.equipoId, 'En mantenimiento', {
-      allowFrom: ['Disponible', 'Fuera de servicio'],
+      allowFrom: ['Disponible', 'Fuera de servicio', 'Reservado'],
       contextLabel: 'registrar incidencia de mantenimiento',
     });
   }
@@ -1758,23 +1900,53 @@ export async function updateIncidenciaStatusInDB(
 
   await directus.updateItem<IncidenciaRow>('incidencias', id, payload);
 
-  // Al resolver la incidencia, liberar el equipo a "Disponible" ÚNICAMENTE si:
-  // 1. Está actualmente en "En mantenimiento" (nunca sobrescribir "En uso" ni "Reservado"),
-  // 2. No quedan otras incidencias abiertas para el mismo equipo, y
-  // 3. No existe ningún préstamo activo ni reservación vigente sobre ese equipo.
+  // Al resolver la incidencia, liberar el equipo de "En mantenimiento" usando la misma regla
+  // que las devoluciones (`resolveReleaseTargetStatus`):
+  // 1. Si aún quedan otras incidencias abiertas o hay préstamo activo -> no tocar.
+  // 2. Si tiene una reservación futura Aprobada vigente -> pasar a "Reservado" (evita atorarse en mantenimiento).
+  // 3. En caso contrario -> pasar a "Disponible".
   if (estado === 'Resuelta' && equipoId && currentEq && currentEq.estado === 'En mantenimiento') {
     const otherOpen = await hasOpenIncidenciasForEquipoInDB(equipoId, id);
     const hasLoan = await hasActiveBitacoraLoanInDB(equipoId);
-    const hasReserva = await hasActiveReservacionForEquipoInDB(equipoId);
 
-    if (!otherOpen && !hasLoan && !hasReserva) {
-      await transitionEquipoStatusInDB(equipoId, 'Disponible', {
-        allowFrom: ['En mantenimiento'],
-        contextLabel: 'resolver incidencia de mantenimiento',
-      });
+    if (!otherOpen && !hasLoan) {
+      const targetStatus = await resolveReleaseTargetStatus(equipoId, false);
+      if (targetStatus !== 'En mantenimiento') {
+        await transitionEquipoStatusInDB(equipoId, targetStatus, {
+          allowFrom: ['En mantenimiento'],
+          contextLabel: 'resolver incidencia de mantenimiento',
+        });
+      }
     }
   }
 
+  return true;
+}
+
+/**
+ * Si un equipo ya tiene una incidencia abierta y en una devolución se captura una nueva
+ * descripción de falla, anexa esa información a la incidencia abierta existente para no perderla.
+ */
+export async function appendNoteToOpenIncidenciaInDB(
+  equipoId: string,
+  note: string
+): Promise<boolean> {
+  const cleanNote = note.trim();
+  if (!equipoId || !cleanNote) return false;
+
+  const incidencias = await directus.getItems<IncidenciaRow>('incidencias', {
+    'filter[equipo_id][_eq]': equipoId,
+  });
+  const openInc = incidencias.find((inc) => inc.estado !== 'Resuelta');
+  if (!openInc) return false;
+
+  const nextDesc = openInc.descripcion
+    ? `${openInc.descripcion}\n[Reporte adicional en devolución]: ${cleanNote}`
+    : cleanNote;
+
+  await directus.updateItem<IncidenciaRow>('incidencias', openInc.id, {
+    descripcion: nextDesc,
+  });
   return true;
 }
 
@@ -1843,15 +2015,24 @@ export async function getUsuariosFromDB(): Promise<UsuarioItem[]> {
 
 export async function upsertUsuarioInDB(user: UsuarioItem): Promise<UsuarioItem> {
   const dbRol = mapLabelToDbRole(user.role);
-  await directus.upsertItem<UsuarioRow>('usuarios', user.id, {
-    id: user.id,
-    nombre: user.name,
-    email: user.email.toLowerCase(),
-    rol: dbRol,
-    estado: user.status,
-    telefono: user.telefono || null,
-    dependencia: user.dependencia || 'Comunidad PLAi',
-  });
+  try {
+    await directus.upsertItem<UsuarioRow>('usuarios', user.id, {
+      id: user.id,
+      nombre: user.name,
+      email: user.email.toLowerCase(),
+      rol: dbRol,
+      estado: user.status,
+      telefono: user.telefono || null,
+      dependencia: user.dependencia || 'Comunidad PLAi',
+    });
+  } catch (error) {
+    if (isDirectusUniqueConstraintError(error)) {
+      throw new EquipoStateConflictError(
+        `Ya existe un usuario registrado con el correo "${user.email.toLowerCase()}".`
+      );
+    }
+    throw error;
+  }
   return {
     id: user.id,
     name: user.name,
@@ -2012,6 +2193,7 @@ export function mapReservacionEstadoToCursoEstado(
     case 'Completada':
       return 'Finalizado';
     case 'Rechazada':
+    case 'Vencida':
       return 'Cancelado';
     case 'Pendiente':
     default:
@@ -2086,7 +2268,8 @@ export function parseCourseTimeRange(rawHora?: string): { horaInicio: string; ho
 
 export async function insertCursoInDB(
   curso: CursoAgendaItem,
-  usuarioId?: string
+  usuarioId?: string,
+  espacioId?: string
 ): Promise<CursoAgendaItem> {
   await directus.createItem<CursoRow>('cursos_agenda', {
     id: curso.id,
@@ -2106,6 +2289,8 @@ export async function insertCursoInDB(
   });
 
   const { horaInicio, horaFin } = parseCourseTimeRange(curso.hora);
+  const cleanEspacioId = espacioId?.trim();
+  const spaceKey = cleanEspacioId ? `ESPACIO-${cleanEspacioId.toUpperCase()}` : undefined;
 
   try {
     await insertReservacionInDB({
@@ -2117,6 +2302,7 @@ export async function insertCursoInDB(
         : curso.titulo.toLowerCase().includes('impres')
         ? 'fabricacion-digital'
         : 'realidad-virtual',
+      ...(spaceKey ? { codigoPlaiAsignado: spaceKey } : {}),
       usuarioId,
       usuarioNombre: curso.solicitanteNombre || 'Solicitante Institucional',
       usuarioEmail: curso.solicitanteEmail || '',

@@ -2,6 +2,7 @@ export type ReservacionEstado =
   | 'Pendiente'
   | 'Aprobada'
   | 'Rechazada'
+  | 'Vencida'
   | 'En uso'
   | 'Completada';
 
@@ -48,6 +49,7 @@ export const VALID_RESERVACION_TRANSITIONS: Record<ReservacionEstado, Reservacio
   Aprobada: ['En uso', 'Rechazada', 'Completada'],
   'En uso': [],
   Rechazada: [],
+  Vencida: [],
   Completada: [],
 };
 

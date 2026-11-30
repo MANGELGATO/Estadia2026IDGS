@@ -83,6 +83,7 @@ export async function POST(req: NextRequest) {
       id: d.id || generateEntityId('eq'),
       name: d.name,
       category: d.category,
+      deviceType: d.deviceType || undefined,
       brand: d.brand,
       model: d.model,
       inventoryNumber: d.inventoryNumber,

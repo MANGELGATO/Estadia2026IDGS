@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
+  appendNoteToOpenIncidenciaInDB,
   getBitacoraFromDB,
   insertBitacoraEntregaInDB,
   updateBitacoraDevolucionInDB,
@@ -186,11 +187,17 @@ export async function PUT(req: NextRequest) {
       );
     }
 
+    let incidenciaAnexada = false;
     if (incidenciaGenerada) {
-      // Evita duplicar la incidencia si el equipo ya tenía una falla abierta reportada antes de la devolución
+      // Evita duplicar tickets si ya existe una incidencia abierta, pero conserva la nueva descripción
+      // anexándola a la incidencia abierta existente para no perder información del retorno.
       const alreadyHasOpenIncidencia = closedLog.equipoId
         ? await hasOpenIncidenciasForEquipoInDB(closedLog.equipoId)
         : false;
+      const detalleFalla =
+        descripcionIncidencia ||
+        observacionesDevolucion ||
+        'Incidencia detectada durante la revisión de retorno del dispositivo.';
 
       if (!alreadyHasOpenIncidencia) {
         const incidencia: IncidenciaItem = {
@@ -202,10 +209,7 @@ export async function PUT(req: NextRequest) {
           origen: 'Devolución de Préstamo',
           tipoFalla: 'Daño Físico',
           severidad: 'Media',
-          descripcion:
-            descripcionIncidencia ||
-            observacionesDevolucion ||
-            'Incidencia detectada durante la revisión de retorno del dispositivo.',
+          descripcion: detalleFalla,
           estado: 'Reportada',
           tecnicoResponsable: auth.user.name,
           fechaReporte: fechaDevolucionReal,
@@ -215,6 +219,8 @@ export async function PUT(req: NextRequest) {
           folio: incidencia.folio,
           actor: auth.user.email,
         });
+      } else if (closedLog.equipoId) {
+        incidenciaAnexada = await appendNoteToOpenIncidenciaInDB(closedLog.equipoId, detalleFalla);
       }
     }
 
@@ -222,6 +228,8 @@ export async function PUT(req: NextRequest) {
       success: true,
       message: 'Devolución registrada exitosamente en la bitácora',
       data: closedLog,
+      equipoEstadoFinal: closedLog.equipoEstadoFinal,
+      incidenciaAnexada,
     });
   } catch (error) {
     if (error instanceof EquipoStateConflictError) {
