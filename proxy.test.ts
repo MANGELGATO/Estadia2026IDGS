@@ -65,6 +65,20 @@ describe('Proxy Security and RBAC (Next.js 16)', () => {
       expect(res.headers.get('location')).toBeNull();
     });
 
+    it('bloquea a un colaborador que intenta entrar por URL directa a /admin/categorias', async () => {
+      getTokenMock.mockResolvedValueOnce({
+        id: 'usr-colab-01',
+        role: 'colaborador',
+        email: 'colab@plai.mx',
+      } as unknown as jwt.JWT);
+
+      const req = new NextRequest('http://localhost:3000/admin/categorias');
+      const res = await proxy(req);
+
+      expect(res.status).toBe(307);
+      expect(res.headers.get('location')).toBe('http://localhost:3000/admin');
+    });
+
     it('redirige a su dashboard a un usuario ya autenticado que visita /login', async () => {
       getTokenMock.mockResolvedValueOnce({
         id: 'usr-admin-01',

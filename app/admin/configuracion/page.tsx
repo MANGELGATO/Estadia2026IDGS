@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useState, useEffect } from 'react';
-import { RiSaveLine, RiAddLine, RiDeleteBinLine } from 'react-icons/ri';
+import Link from 'next/link';
+import { RiSaveLine, RiExternalLinkLine } from 'react-icons/ri';
 
 type Config = {
   labName: string;
@@ -12,10 +13,11 @@ type Config = {
   maxAdvanceDays: number;
 };
 
-const defaultCategorias = [
-  'Realidad Virtual', 'Robótica', 'Fabricación Digital',
-  'Drones', 'Cómputo',
-];
+type LiveCategory = {
+  id: string;
+  name: string;
+  color?: string;
+};
 
 const defaultEstados = [
   { nombre: 'Disponible',       color: '#059669' },
@@ -35,23 +37,33 @@ export default function ConfiguracionPage() {
     maxReservationHours: 2,
     maxAdvanceDays: 14,
   });
-  const [categorias, setCategorias] = useState<string[]>(defaultCategorias);
-  const [newCategoria, setNewCategoria] = useState('');
+  const [liveCategorias, setLiveCategorias] = useState<LiveCategory[]>([]);
   const [savedMsg, setSavedMsg] = useState('');
 
   useEffect(() => {
-    fetch('/api/configuracion')
-      .then(res => res.json())
-      .then(json => {
-        if (json.success && json.data) {
-          const { categorias: savedCats, ...rest } = json.data;
-          setConfig(prev => ({ ...prev, ...rest }));
-          if (Array.isArray(savedCats) && savedCats.length > 0) {
-            setCategorias(savedCats);
+    let active = true;
+    Promise.all([fetch('/api/configuracion'), fetch('/api/categorias')])
+      .then(async ([cfgRes, catRes]) => {
+        if (!active) return;
+        if (cfgRes.ok) {
+          const json = await cfgRes.json().catch(() => null);
+          if (json?.success && json.data) {
+            const { categorias: _ignored, ...rest } = json.data;
+            void _ignored;
+            setConfig((prev) => ({ ...prev, ...rest }));
+          }
+        }
+        if (catRes.ok) {
+          const catJson = await catRes.json().catch(() => null);
+          if (catJson?.success && Array.isArray(catJson.categories)) {
+            setLiveCategorias(catJson.categories);
           }
         }
       })
       .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleSave = async (e: React.FormEvent) => {
@@ -60,26 +72,18 @@ export default function ConfiguracionPage() {
       const res = await fetch('/api/configuracion', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...config, categorias }),
+        body: JSON.stringify(config),
       });
       if (res.ok) {
         setSavedMsg('✅ Configuración guardada y sincronizada en el servidor');
         setTimeout(() => setSavedMsg(''), 3500);
+      } else {
+        const json = await res.json().catch(() => null);
+        setSavedMsg(`❌ ${json?.message || 'Error al guardar configuración'}`);
       }
     } catch {
       setSavedMsg('❌ Error al guardar configuración');
     }
-  };
-
-  const addCategoria = () => {
-    if (newCategoria.trim() && !categorias.includes(newCategoria.trim())) {
-      setCategorias([...categorias, newCategoria.trim()]);
-      setNewCategoria('');
-    }
-  };
-
-  const removeCategoria = (cat: string) => {
-    setCategorias(categorias.filter(c => c !== cat));
   };
 
   return (
@@ -174,31 +178,37 @@ export default function ConfiguracionPage() {
           </div>
         </div>
 
-        {/* Categories */}
+        {/* Categories (sincronizadas desde la colección real de Directus) */}
         <div className="mb-6 rounded-2xl border border-black/[0.06] bg-white p-6 shadow-plai-sm md:p-7">
-          <h2 className="mb-5 border-b border-gray-100 pb-3 font-heading text-base font-bold text-navy">🏷️ Categorías de Recursos</h2>
-          <div className="mb-4 flex flex-wrap gap-2">
-            {categorias.map(cat => (
-              <div key={cat} className="inline-flex items-center gap-1.5 rounded-full border border-plai/20 bg-plai/10 px-3 py-1 text-xs font-semibold text-plai">
-                <span>{cat}</span>
-                <button type="button" className="cursor-pointer text-sm text-plai/60 transition-opacity hover:text-plai" onClick={() => removeCategoria(cat)}>
-                  <RiDeleteBinLine />
-                </button>
-              </div>
-            ))}
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 pb-3">
+            <div>
+              <h2 className="font-heading text-base font-bold text-navy">🏷️ Categorías de Recursos</h2>
+              <p className="text-xs text-plai-muted">
+                Las categorías activas se administran desde el módulo dedicado de Categorías en Directus.
+              </p>
+            </div>
+            <Link
+              href="/admin/categorias"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-plai/30 bg-plai/10 px-3.5 py-2 font-heading text-xs font-bold text-plai transition-colors hover:bg-plai hover:text-white"
+            >
+              Administrar categorías <RiExternalLinkLine />
+            </Link>
           </div>
-          <div className="flex max-w-md items-center gap-3">
-            <input
-              type="text"
-              className="flex-1 rounded-lg border border-gray-300 bg-gray-50/50 px-3.5 py-2.5 text-sm text-gray-800 transition-all focus:border-plai focus:bg-white focus:outline-none focus:ring-2 focus:ring-plai/20"
-              placeholder="Nueva categoría..."
-              value={newCategoria}
-              onChange={e => setNewCategoria(e.target.value)}
-              onKeyDown={e => e.key === 'Enter' && (e.preventDefault(), addCategoria())}
-            />
-            <button type="button" className="flex cursor-pointer items-center gap-1 rounded-lg bg-[#ed8d1b] px-4 py-2.5 font-heading text-xs font-semibold text-white whitespace-nowrap transition-all hover:bg-[#d67a10]" onClick={addCategoria}>
-              <RiAddLine /> Agregar
-            </button>
+          <div className="flex flex-wrap gap-2">
+            {liveCategorias.length > 0 ? (
+              liveCategorias.map((cat) => (
+                <span
+                  key={cat.id}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-plai/20 bg-plai/10 px-3 py-1 text-xs font-semibold text-plai"
+                >
+                  {cat.name}
+                </span>
+              ))
+            ) : (
+              <span className="text-xs text-plai-muted">
+                No se pudieron cargar las categorías desde el servidor.
+              </span>
+            )}
           </div>
         </div>
 

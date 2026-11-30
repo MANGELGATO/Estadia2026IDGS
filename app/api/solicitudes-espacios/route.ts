@@ -4,6 +4,7 @@ import { spaceRequestSchema } from '../../../lib/validations/schemas';
 import { logger } from '../../../lib/logger';
 import {
   findOverlappingSpaceReservationInDB,
+  getEspacioByIdFromDB,
   getSystemConfigFromDB,
   insertReservacionInDB,
   resolveTitularUsuarioIdInDB,
@@ -13,6 +14,7 @@ import { DirectusError } from '../../../lib/directus';
 import { requireSession, isStaffRole } from '../../../lib/authGuard';
 import { generateEntityId, generateFolio } from '../../../lib/folio';
 import { addDaysToYmd, getMexicoNowHm, getMexicoTodayYmd } from '../../../lib/dateMexico';
+import { normalizeReservacionTipo } from '../../../lib/reservationState';
 import {
   checkRateLimit,
   getClientIp,
@@ -21,13 +23,6 @@ import {
 } from '../../../lib/rateLimit';
 
 export const dynamic = 'force-dynamic';
-
-const ESPACIO_NAMES: Record<string, string> = {
-  auditorio: 'Auditorio Principal (150 personas)',
-  'aula-robotica': 'Aula de Robótica y Automatización',
-  'workshop-vr': 'Workshop de Realidad Virtual',
-  'sala-juntas': 'Sala de Juntas Creativa',
-};
 
 export async function POST(req: NextRequest) {
   const reqId = req.headers.get('x-request-id') || `req-${crypto.randomUUID()}`;
@@ -111,12 +106,42 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Verificar contra la colección real `espacios` en Directus
+    const espacio = await getEspacioByIdFromDB(parsed.data.espacioId);
+    if (!espacio) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: `El espacio "${parsed.data.espacioId}" no existe en el catálogo institucional de PLAi.`,
+          errors: {
+            espacioId: ['El espacio seleccionado no existe en el catálogo de PLAi.'],
+          },
+        },
+        { status: 400 }
+      );
+    }
+
+    if (espacio.estado !== 'Disponible') {
+      return NextResponse.json(
+        {
+          success: false,
+          message: `El espacio "${espacio.nombre}" se encuentra actualmente "${espacio.estado}" y no admite nuevas solicitudes.`,
+          errors: {
+            espacioId: [`El espacio se encuentra "${espacio.estado}".`],
+          },
+        },
+        { status: 409 }
+      );
+    }
+
     const folio = generateFolio('ESP');
-    const espacioNombre = ESPACIO_NAMES[parsed.data.espacioId] || parsed.data.espacioId;
+    const espacioNombre = espacio.nombre;
     const catSlug = parsed.data.espacioId.includes('robot')
       ? 'robotica'
       : parsed.data.espacioId.includes('vr')
       ? 'realidad-virtual'
+      : parsed.data.espacioId.includes('maker') || parsed.data.espacioId.includes('fab')
+      ? 'fabricacion-digital'
       : 'computo-multimedia';
 
     const maxReservationHours = Math.max(1, Math.min(8, Number(sysConfig.maxReservationHours || 2)));
@@ -153,12 +178,19 @@ export async function POST(req: NextRequest) {
     });
 
     if (overlappingSpace) {
+      const isCourseConflict = normalizeReservacionTipo(overlappingSpace.tipo) === 'curso';
       return NextResponse.json(
         {
           success: false,
-          message: `El espacio "${espacioNombre}" ya se encuentra reservado en esa fecha y horario (${String(overlappingSpace.hora_inicio).slice(0, 5)} a ${String(overlappingSpace.hora_fin).slice(0, 5)}).`,
+          message: isCourseConflict
+            ? `Las instalaciones ya tienen un curso o visita institucional confirmada en esa fecha y horario (${String(overlappingSpace.hora_inicio).slice(0, 5)} a ${String(overlappingSpace.hora_fin).slice(0, 5)}).`
+            : `El espacio "${espacioNombre}" ya se encuentra reservado en esa fecha y horario (${String(overlappingSpace.hora_inicio).slice(0, 5)} a ${String(overlappingSpace.hora_fin).slice(0, 5)}).`,
           errors: {
-            hora: ['El espacio ya cuenta con una reservación aprobada en ese horario.'],
+            hora: [
+              isCourseConflict
+                ? 'Existe un curso o visita confirmada en el laboratorio en ese horario.'
+                : 'El espacio ya cuenta con una reservación aprobada en ese horario.',
+            ],
           },
         },
         { status: 409 }

@@ -95,17 +95,25 @@ export type CourseRequestInput = z.infer<typeof courseRequestSchema>;
 export const ALLOWED_ESPACIO_IDS = [
   'auditorio',
   'aula-robotica',
-  'workshop-vr',
-  'sala-juntas',
+  'taller-maker',
+  'lab-vr',
 ] as const;
 
 /**
- * Esquema de validación para solicitud de reservación de espacios de innovación
+ * Esquema de validación para solicitud de reservación de espacios de innovación.
+ * Acepta cualquier identificador de espacio en formato slug (`^[a-z0-9-]+$`) y
+ * la ruta verifica dinámicamente su existencia y disponibilidad en la colección `espacios` de Directus.
  */
 export const spaceRequestSchema = z.object({
-  espacioId: z.enum(ALLOWED_ESPACIO_IDS, {
-    message: 'El espacio seleccionado no corresponde a un espacio válido de PLAi',
-  }),
+  espacioId: z
+    .string()
+    .trim()
+    .min(2, 'El identificador del espacio es obligatorio')
+    .max(64, 'El identificador del espacio es demasiado largo')
+    .regex(
+      /^[a-z0-9-]+$/,
+      'El espacio seleccionado no corresponde a un identificador válido de PLAi'
+    ),
   nombreSolicitante: z
     .string()
     .trim()
@@ -179,13 +187,16 @@ export const cursoPayloadSchema = z.object({
 export const equipoSchema = z.object({
   id: z.string().trim().min(1).max(64).optional(),
   name: z.string().trim().min(2, 'El nombre del equipo es obligatorio').max(150),
-  category: z.enum([
-    'Realidad Virtual',
-    'Robótica',
-    'Cómputo',
-    'Drones',
-    'Fabricación digital',
-  ]),
+  category: z.preprocess(
+    (val) => (val === 'Fabricación Digital' ? 'Fabricación digital' : val),
+    z.enum([
+      'Realidad Virtual',
+      'Robótica',
+      'Cómputo',
+      'Drones',
+      'Fabricación digital',
+    ])
+  ),
   brand: z.string().trim().min(1).max(100).default('Genérico'),
   model: z.string().trim().min(1).max(100).default('Estándar'),
   inventoryNumber: z.string().trim().min(2, 'El código PLAi es obligatorio').max(80),

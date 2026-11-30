@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { MapPin, MessageCircle } from 'lucide-react';
@@ -8,6 +8,33 @@ import PrivacyPolicyModal from './PrivacyPolicyModal';
 
 export default function Footer() {
   const [isPrivacyOpen, setIsPrivacyOpen] = useState(false);
+  const [labName, setLabName] = useState('SOLUCIONES PLAi');
+  const [labLocation, setLabLocation] = useState(
+    'C. Independencia 55, Guadalajara, Jalisco, Ciudad Creativa Digital'
+  );
+  const [adminEmail, setAdminEmail] = useState('plai.ayuda@plai.mx');
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/configuracion?scope=public')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (!active || !json?.data) return;
+        if (typeof json.data.labName === 'string' && json.data.labName.trim()) {
+          setLabName(json.data.labName.trim());
+        }
+        if (typeof json.data.labLocation === 'string' && json.data.labLocation.trim()) {
+          setLabLocation(json.data.labLocation.trim());
+        }
+        if (typeof json.data.adminEmail === 'string' && json.data.adminEmail.trim()) {
+          setAdminEmail(json.data.adminEmail.trim());
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   return (
     <footer className="bg-[#1e5ca7] text-white font-body">
@@ -26,7 +53,7 @@ export default function Footer() {
                 className="h-8 w-auto object-contain"
               />
               <span className="font-heading text-2xl font-bold tracking-tight text-white">
-                SOLUCIONES PLAi
+                {labName}
               </span>
             </div>
 
@@ -150,7 +177,7 @@ export default function Footer() {
                   Ubicación
                 </h4>
                 <p className="text-[0.86rem] leading-snug text-white/80 max-w-[280px]">
-                  C. Independencia 55, Guadalajara, Jalisco, Ciudad Creativa Digital
+                  {labLocation}
                 </p>
               </div>
             </div>
@@ -165,8 +192,8 @@ export default function Footer() {
                   Contacto
                 </h4>
                 <div className="flex flex-col gap-1 text-[0.86rem] text-white/80">
-                  <a href="mailto:plai.ayuda@plai.mx" className="hover:text-white hover:underline transition-colors">
-                    plai.ayuda@plai.mx
+                  <a href={`mailto:${adminEmail}`} className="hover:text-white hover:underline transition-colors">
+                    {adminEmail}
                   </a>
                   <a href="tel:+523314101620" className="hover:text-white hover:underline transition-colors">
                     +52 33 1410 1620

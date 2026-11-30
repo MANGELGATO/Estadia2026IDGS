@@ -3,6 +3,7 @@ import { NextRequest } from 'next/server';
 import { GET, POST, DELETE } from './route';
 import * as nextAuth from 'next-auth';
 import { directus } from '../../../lib/directus';
+import { getEquipoByCodigoPLAi } from '../../../lib/db';
 
 interface MockEquipo {
   id: string;
@@ -37,7 +38,20 @@ vi.mock('../../../lib/directus', async (importOriginal) => {
         return null;
       }),
       getItems: vi.fn(async (collection: string, params?: Record<string, string | number>) => {
-        if (collection === 'equipos') return [...state.equipos];
+        if (collection === 'equipos') {
+          let rows = [...state.equipos];
+          if (params?.['filter[codigo_plai][_eq]']) {
+            rows = rows.filter((e) => e.codigo_plai === String(params['filter[codigo_plai][_eq]']));
+          }
+          if (params?.['filter[codigo_plai][_icontains]']) {
+            const needle = String(params['filter[codigo_plai][_icontains]']).toLowerCase();
+            rows = rows.filter((e) => e.codigo_plai.toLowerCase().includes(needle));
+          }
+          if (typeof params?.limit === 'number' && params.limit > 0) {
+            rows = rows.slice(0, params.limit);
+          }
+          return rows;
+        }
         if (collection === 'bitacora_uso') {
           return state.bitacora_uso.filter((b) => {
             if (params?.['filter[equipo_id][_eq]'] && b.equipo_id !== params['filter[equipo_id][_eq]']) return false;
@@ -232,5 +246,73 @@ describe('/api/equipos — Protección de estado en edición/baja y vista públi
     );
     expect(failedSave.status).toBe(500);
     expect(state.equipos[0].estado).toBe('En mantenimiento');
+  });
+
+  it('devuelve 409 con mensaje claro al intentar registrar un código PLAi duplicado y GET /api/equipos nunca escribe en Directus', async () => {
+    // 1. Código PLAi duplicado al crear nuevo equipo -> 409
+    const duplicateRes = await POST(
+      new NextRequest('http://localhost:3000/api/equipos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Otro Meta Quest 3',
+          category: 'Realidad Virtual',
+          brand: 'Meta',
+          model: 'Quest 3',
+          inventoryNumber: 'PLAI-01',
+          status: 'Disponible',
+          location: 'Laboratorio VR',
+        }),
+      })
+    );
+    expect(duplicateRes.status).toBe(409);
+    const dupJson = await duplicateRes.json();
+    expect(dupJson.message).toMatch(/código PLAi/i);
+
+    // 2. GET público /api/equipos nunca dispara escrituras ni consultas a reservaciones
+    state.equipos[0].estado = 'Reservado';
+    vi.clearAllMocks();
+    getServerSessionMock.mockResolvedValueOnce(null);
+    const getRes = await GET();
+    expect(getRes.status).toBe(200);
+    expect(directus.updateItem).not.toHaveBeenCalled();
+    expect(directus.upsertItem).not.toHaveBeenCalled();
+
+    // 3. getEquipoByCodigoPLAi encuentra coincidencia exacta por _eq aunque existan >5 códigos con el mismo prefijo
+    state.equipos = [
+      ...Array.from({ length: 10 }, (_, idx) => ({
+        id: `vr-1${idx}`,
+        categoria_id: 'realidad-virtual',
+        nombre: `Meta Quest #1${idx}`,
+        marca: 'Meta',
+        modelo: 'Quest 3',
+        numero_serie: `SN-1${idx}`,
+        codigo_plai: `5151000013-1${idx}`,
+        estado: 'Disponible',
+        ubicacion: 'Lab VR',
+        especificaciones: [],
+        accesorios: [],
+        responsable: 'PLAi',
+        observaciones: '',
+      })),
+      {
+        id: 'vr-1',
+        categoria_id: 'realidad-virtual',
+        nombre: 'Meta Quest #1 Exacto',
+        marca: 'Meta',
+        modelo: 'Quest 3',
+        numero_serie: 'SN-1',
+        codigo_plai: '5151000013-1',
+        estado: 'Disponible',
+        ubicacion: 'Lab VR',
+        especificaciones: [],
+        accesorios: [],
+        responsable: 'PLAi',
+        observaciones: '',
+      },
+    ];
+    const found = await getEquipoByCodigoPLAi('5151000013-1');
+    expect(found?.id).toBe('vr-1');
+    expect(found?.inventoryNumber).toBe('5151000013-1');
   });
 });

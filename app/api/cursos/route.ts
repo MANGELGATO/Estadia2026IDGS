@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
+  findOverlappingCourseReservationInDB,
   getCursosFromDB,
   getSystemConfigFromDB,
   insertCursoInDB,
@@ -204,7 +205,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { horaInicio } = parseCourseTimeRange(normalizedInput.hora);
+    const { horaInicio, horaFin } = parseCourseTimeRange(normalizedInput.hora);
     if (normalizedInput.fecha === todayMexico && horaInicio < getMexicoNowHm()) {
       return NextResponse.json(
         {
@@ -215,6 +216,25 @@ export async function POST(req: NextRequest) {
           },
         },
         { status: 400 }
+      );
+    }
+
+    // Impedir traslape con cursos/visitas o solicitudes de espacio ya aprobadas o en uso
+    const overlappingEvent = await findOverlappingCourseReservationInDB({
+      fechaUso: normalizedInput.fecha,
+      horaInicio,
+      horaFin,
+    });
+    if (overlappingEvent) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: `Ya existe un curso o espacio reservado en esa fecha y horario (${String(overlappingEvent.hora_inicio).slice(0, 5)} a ${String(overlappingEvent.hora_fin).slice(0, 5)}).`,
+          errors: {
+            hora: ['El laboratorio ya tiene un evento o espacio confirmado en ese horario.'],
+          },
+        },
+        { status: 409 }
       );
     }
 

@@ -118,14 +118,15 @@ export default function ReservacionesPage() {
     });
   };
 
-  // Ofrecer dispositivos operativos (Disponible o Reservado en otra fecha/hora) sin traslape en la fecha solicitada
+  // Ofrecer dispositivos operativos (Disponible, Reservado o En uso en otra fecha/hora) sin traslape en la fecha solicitada
   const getAvailableDevicesForCategory = (categoriaId?: string, target?: ReservacionItem | null) => {
     if (!categoriaId) return [];
     const normCat = normalizeCat(categoriaId);
     return equipos.filter(eq => {
       const eqCat = normalizeCat(eq.category);
       const isSameCategory = eqCat.includes(normCat) || (normCat !== '' && normCat.includes(eqCat));
-      const isOperative = eq.status === 'Disponible' || eq.status === 'Reservado';
+      const isOperative =
+        eq.status === 'Disponible' || eq.status === 'Reservado' || eq.status === 'En uso';
       return isSameCategory && isOperative && !hasScheduleConflict(eq.id, target);
     });
   };
@@ -605,7 +606,7 @@ export default function ReservacionesPage() {
                   >
                     {getAvailableDevicesForCategory(selectedItem.categoriaId, selectedItem).map(eq => (
                       <option key={eq.id} value={eq.id}>
-                        {eq.name} (Código: {eq.inventoryNumber}) - {eq.brand} {eq.model}
+                        {eq.name} (Código: {eq.inventoryNumber}) - {eq.brand} {eq.model} [{eq.status}]
                       </option>
                     ))}
                   </select>
@@ -737,7 +738,11 @@ export default function ReservacionesPage() {
                   name="fechaUso"
                   className="w-full rounded-lg border border-gray-300 px-3.5 py-2 text-sm text-gray-800"
                   defaultValue={selectedItem.fechaUso}
-                  min={getMexicoTodayYmd()}
+                  min={
+                    selectedItem.fechaUso && selectedItem.fechaUso < getMexicoTodayYmd()
+                      ? selectedItem.fechaUso
+                      : getMexicoTodayYmd()
+                  }
                   required
                 />
               </div>
@@ -780,14 +785,18 @@ export default function ReservacionesPage() {
                   >
                     <option value="">-- Sin equipo asignado --</option>
                     {equipos
-                      .filter(
-                        (eq) =>
-                          eq.id === selectedItem.equipoId || eq.status === 'Disponible'
-                      )
+                      .filter((eq) => {
+                        if (eq.id === selectedItem.equipoId) return true;
+                        const isOperative =
+                          eq.status === 'Disponible' ||
+                          eq.status === 'Reservado' ||
+                          eq.status === 'En uso';
+                        return isOperative && !hasScheduleConflict(eq.id, selectedItem);
+                      })
                       .map((eq) => (
                         <option key={eq.id} value={eq.id}>
                           {eq.name} — {eq.inventoryNumber} ({eq.category}
-                          {eq.id === selectedItem.equipoId ? ' · Actual' : ' · Disponible'})
+                          {eq.id === selectedItem.equipoId ? ' · Actual' : ` · ${eq.status}`})
                         </option>
                       ))}
                   </select>

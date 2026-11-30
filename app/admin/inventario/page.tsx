@@ -2,10 +2,13 @@
 
 import React, { useState, useEffect, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
+import Link from 'next/link';
+import { useSession } from 'next-auth/react';
 import DataTable, { Column } from '../../components/admin/DataTable';
 import StatCard from '../../components/admin/StatCard';
 import ConfirmDialog from '../../components/admin/ConfirmDialog';
-import { DeviceItem, mockDevices, UsageHistoryItem, mockUsageHistory } from '../../../lib/mockData';
+import type { DeviceItem } from '../../../lib/mockData';
+import type { BitacoraItem } from '../../../lib/db';
 import { 
   RiArchiveLine, 
   RiCheckLine, 
@@ -17,11 +20,10 @@ import {
   RiHardDriveLine,
   RiBarcodeLine,
   RiHistoryLine,
-  RiAddCircleLine,
-  RiCalendarCheckLine,
   RiCheckboxCircleLine,
   RiFileList3Line,
-  RiUploadCloud2Line
+  RiUploadCloud2Line,
+  RiExternalLinkLine
 } from 'react-icons/ri';
 
 function useIsMounted() {
@@ -55,7 +57,11 @@ const EMOJI_OPTIONS = ['🥽', '🦾', '🤖', '🖨️', '🚁', '💻', '⚙�
 
 export default function InventarioPage() {
   const mounted = useIsMounted();
-  const [data, setData] = useState<DeviceItem[]>(mockDevices);
+  const { data: session } = useSession();
+  const isAdmin = session?.user?.role === 'admin';
+  const [data, setData] = useState<DeviceItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('Todas las categorías');
   const [selectedStatus, setSelectedStatus] = useState('Todos los estados');
@@ -82,24 +88,82 @@ export default function InventarioPage() {
     setIsModalOpen(false);
   };
 
-  // Historial de uso y bitácora institucional
-  const [historyList, setHistoryList] = useState<UsageHistoryItem[]>(mockUsageHistory);
+  // Historial real de uso obtenido desde /api/bitacora (Directus)
+  const [bitacoraList, setBitacoraList] = useState<BitacoraItem[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [selectedHistoryEquipment, setSelectedHistoryEquipment] = useState<DeviceItem | null>(null);
   const [isGlobalHistoryOpen, setIsGlobalHistoryOpen] = useState(false);
-  const [newHistoryFormOpen, setNewHistoryFormOpen] = useState(false);
   const [historySearch, setHistorySearch] = useState('');
 
-  // Cargar datos reales desde la base de datos MySQL en MAMP
+  // Cargar datos reales desde Directus (/api/equipos) sin fallback ficticio
   useEffect(() => {
+    let active = true;
     fetch('/api/equipos')
-      .then(res => res.json())
-      .then(json => {
-        if (json.success && Array.isArray(json.data) && json.data.length > 0) {
-          setData(json.data);
+      .then(async (res) => {
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json?.success || !Array.isArray(json.data)) {
+          throw new Error(json?.message || 'No se pudo cargar el inventario desde Directus.');
+        }
+        return json.data as DeviceItem[];
+      })
+      .then((rows) => {
+        if (active) {
+          setData(rows);
+          setLoadError(null);
         }
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (active) {
+          setData([]);
+          setLoadError(
+            err instanceof Error ? err.message : 'Error de conexión al consultar el inventario.'
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
+
+  // Cargar bitácora real al abrir el modal de Historial de Uso
+  useEffect(() => {
+    if (!selectedHistoryEquipment && !isGlobalHistoryOpen) return;
+    let active = true;
+    setHistoryLoading(true);
+    setHistoryError(null);
+    fetch('/api/bitacora')
+      .then(async (res) => {
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json?.success || !Array.isArray(json.data)) {
+          throw new Error(json?.message || 'No se pudo cargar la bitácora de uso.');
+        }
+        return json.data as BitacoraItem[];
+      })
+      .then((rows) => {
+        if (active) {
+          setBitacoraList(rows);
+          setHistoryError(null);
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setBitacoraList([]);
+          setHistoryError(
+            err instanceof Error ? err.message : 'Error de conexión al consultar bitácora.'
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setHistoryLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedHistoryEquipment, isGlobalHistoryOpen]);
 
   // Filtrado de equipos
   const filteredData = data.filter((item) => {
@@ -660,11 +724,38 @@ export default function InventarioPage() {
     </div>
   ) : null;
 
-  // Filtrado y cálculo para el modal de Historial de Uso
-  const activeHistoryLogs = historyList
+  // Filtrado y cálculo real desde /api/bitacora para el modal de Historial de Uso
+  const computeLoanHours = (log: BitacoraItem): number => {
+    const startMs = new Date(log.fechaEntrega).getTime();
+    const endRaw = log.fechaDevolucionReal || log.fechaDevolucionEstimada;
+    const endMs = endRaw ? new Date(endRaw).getTime() : NaN;
+    if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) return 0;
+    return Math.round(((endMs - startMs) / 3_600_000) * 10) / 10;
+  };
+
+  const formatLocalDateTime = (iso?: string): string => {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString('es-MX', {
+      timeZone: 'America/Mexico_City',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+  };
+
+  const activeHistoryLogs = bitacoraList
     .filter((log) => {
       if (selectedHistoryEquipment) {
-        return log.deviceId === selectedHistoryEquipment.id || (!!log.deviceName && log.deviceName.toLowerCase().includes(selectedHistoryEquipment.name.toLowerCase()));
+        return (
+          log.equipoId === selectedHistoryEquipment.id ||
+          log.codigoPlai.trim().toLowerCase() ===
+            selectedHistoryEquipment.inventoryNumber.trim().toLowerCase()
+        );
       }
       return true;
     })
@@ -672,44 +763,17 @@ export default function InventarioPage() {
       if (!historySearch.trim()) return true;
       const q = historySearch.toLowerCase();
       return (
-        (!!log.deviceName && log.deviceName.toLowerCase().includes(q)) ||
-        log.user.toLowerCase().includes(q) ||
-        (!!log.institution && log.institution.toLowerCase().includes(q)) ||
-        log.activity.toLowerCase().includes(q) ||
-        (!!log.notes && log.notes.toLowerCase().includes(q))
+        log.equipoNombre.toLowerCase().includes(q) ||
+        log.codigoPlai.toLowerCase().includes(q) ||
+        log.usuarioNombre.toLowerCase().includes(q) ||
+        log.usuarioEmail.toLowerCase().includes(q) ||
+        (!!log.usuarioDependencia && log.usuarioDependencia.toLowerCase().includes(q)) ||
+        (!!log.observacionesEntrega && log.observacionesEntrega.toLowerCase().includes(q)) ||
+        (!!log.observacionesDevolucion && log.observacionesDevolucion.toLowerCase().includes(q))
       );
     });
 
-  const totalHistoryHours = activeHistoryLogs.reduce((acc, curr) => acc + (curr.hoursUsed || 0), 0);
-
-  const handleCreateHistoryEntry = (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const formData = new FormData(e.currentTarget);
-    const targetDeviceId = selectedHistoryEquipment ? selectedHistoryEquipment.id : (formData.get('deviceId') as string);
-    const foundDevice = data.find(d => d.id === targetDeviceId);
-    const targetDeviceName = foundDevice 
-      ? `${foundDevice.name} (${foundDevice.inventoryNumber})` 
-      : (selectedHistoryEquipment ? `${selectedHistoryEquipment.name} (${selectedHistoryEquipment.inventoryNumber})` : 'Recurso Tecnológico PLAi');
-
-    const newEntry: UsageHistoryItem = {
-      id: `hist-${crypto.randomUUID()}`,
-      deviceId: targetDeviceId || 'eq-general',
-      deviceName: targetDeviceName,
-      user: (formData.get('user') as string).trim(),
-      institution: (formData.get('institution') as string).trim() || 'Comunidad PLAi',
-      activity: (formData.get('activity') as string).trim(),
-      date: (formData.get('date') as string) || new Date().toISOString().split('T')[0],
-      startTime: (formData.get('startTime') as string) || '09:00',
-      endTime: (formData.get('endTime') as string) || '12:00',
-      hoursUsed: parseFloat(formData.get('hoursUsed') as string) || 3.0,
-      status: (formData.get('status') as UsageHistoryItem['status']) || 'Completado',
-      conditionReturned: (formData.get('conditionReturned') as UsageHistoryItem['conditionReturned']) || 'Excelente',
-      notes: (formData.get('notes') as string).trim() || 'Sin observaciones.',
-    };
-
-    setHistoryList([newEntry, ...historyList]);
-    setNewHistoryFormOpen(false);
-  };
+  const totalHistoryHours = activeHistoryLogs.reduce((acc, curr) => acc + computeLoanHours(curr), 0);
 
   const historyModalElement = (selectedHistoryEquipment !== null || isGlobalHistoryOpen) && mounted ? (
     <div
@@ -717,7 +781,6 @@ export default function InventarioPage() {
       onClick={() => {
         setSelectedHistoryEquipment(null);
         setIsGlobalHistoryOpen(false);
-        setNewHistoryFormOpen(false);
       }}
       role="dialog"
       aria-modal="true"
@@ -748,7 +811,7 @@ export default function InventarioPage() {
               <p className="text-xs text-plai-muted">
                 {selectedHistoryEquipment
                   ? `Serie: ${selectedHistoryEquipment.serialNumber || 'N/A'} · Ubicación: ${selectedHistoryEquipment.location} · Estado: ${selectedHistoryEquipment.status}`
-                  : 'Trazabilidad institucional de sesiones, horas operadas y condiciones de retorno de equipos en PLAi'}
+                  : 'Registros oficiales de entregas y devoluciones sincronizados con Bitácora de Uso (Directus)'}
               </p>
             </div>
           </div>
@@ -758,7 +821,6 @@ export default function InventarioPage() {
             onClick={() => {
               setSelectedHistoryEquipment(null);
               setIsGlobalHistoryOpen(false);
-              setNewHistoryFormOpen(false);
             }}
             aria-label="Cerrar historial"
           >
@@ -769,7 +831,7 @@ export default function InventarioPage() {
         {/* Resumen de Métricas de Uso */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 border-b border-black/[0.08] bg-[#FAFBFD] p-4 text-xs">
           <div className="rounded-xl border border-black/[0.05] bg-white p-3 shadow-2xs">
-            <span className="block text-plai-muted text-[0.7rem] uppercase font-bold tracking-wider">Sesiones Totales</span>
+            <span className="block text-plai-muted text-[0.7rem] uppercase font-bold tracking-wider">Préstamos Registrados</span>
             <strong className="font-heading text-lg font-extrabold text-navy">{activeHistoryLogs.length}</strong>
           </div>
           <div className="rounded-xl border border-black/[0.05] bg-white p-3 shadow-2xs">
@@ -779,171 +841,19 @@ export default function InventarioPage() {
           <div className="rounded-xl border border-black/[0.05] bg-white p-3 shadow-2xs">
             <span className="block text-plai-muted text-[0.7rem] uppercase font-bold tracking-wider">Estado Operativo</span>
             <strong className="font-heading text-sm font-bold text-emerald-600">
-              {selectedHistoryEquipment ? selectedHistoryEquipment.status : 'Activo y Verificado'}
+              {selectedHistoryEquipment ? selectedHistoryEquipment.status : 'Sincronizado'}
             </strong>
           </div>
           <div className="flex items-center justify-center">
-            <button
-              type="button"
-              onClick={() => setNewHistoryFormOpen(!newHistoryFormOpen)}
+            <Link
+              href="/admin/bitacora"
               className="w-full flex items-center justify-center gap-1.5 rounded-xl bg-plai px-3 py-2.5 font-heading text-xs font-bold text-white shadow-plai-sm hover:bg-navy transition-all active:scale-95"
             >
-              <RiAddCircleLine size={16} />
-              {newHistoryFormOpen ? 'Ocultar Formulario' : 'Registrar Nuevo Uso'}
-            </button>
+              <RiExternalLinkLine size={15} />
+              Ir a Bitácora de Uso
+            </Link>
           </div>
         </div>
-
-        {/* Formulario desplegable para registrar nuevo uso */}
-        {newHistoryFormOpen && (
-          <form
-            onSubmit={handleCreateHistoryEntry}
-            className="shrink-0 border-b border-sky-100 bg-sky-50/40 p-5 animate-fade-in text-xs flex flex-col gap-3"
-          >
-            <div className="flex items-center justify-between">
-              <strong className="font-heading text-sm text-navy flex items-center gap-1.5">
-                <RiCalendarCheckLine className="text-plai text-base" /> Captura de Nueva Sesión / Préstamo
-              </strong>
-              <span className="text-plai-muted">Todos los campos con * son obligatorios</span>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              {isGlobalHistoryOpen && (
-                <div>
-                  <label className="mb-1 block font-bold text-navy">Equipo Tecnológico *</label>
-                  <select
-                    name="deviceId"
-                    required
-                    className="w-full rounded-lg border border-gray-300 bg-white p-2 text-xs text-navy focus:border-plai focus:outline-none"
-                  >
-                    {data.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.name} ({d.inventoryNumber})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-              <div className={isGlobalHistoryOpen ? 'sm:col-span-1' : 'sm:col-span-1'}>
-                <label className="mb-1 block font-bold text-navy">Usuario / Responsable *</label>
-                <input
-                  type="text"
-                  name="user"
-                  required
-                  placeholder="Ej. Ing. Carlos Mendoza"
-                  className="w-full rounded-lg border border-gray-300 bg-white p-2 text-xs text-navy focus:border-plai focus:outline-none"
-                />
-              </div>
-              <div className={isGlobalHistoryOpen ? 'sm:col-span-1' : 'sm:col-span-2'}>
-                <label className="mb-1 block font-bold text-navy">Institución / Empresa *</label>
-                <input
-                  type="text"
-                  name="institution"
-                  required
-                  placeholder="Ej. UDG / ITESO / Startup Ecosistema"
-                  className="w-full rounded-lg border border-gray-300 bg-white p-2 text-xs text-navy focus:border-plai focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-              <div>
-                <label className="mb-1 block font-bold text-navy">Fecha de Uso *</label>
-                <input
-                  type="date"
-                  name="date"
-                  defaultValue={new Date().toISOString().split('T')[0]}
-                  required
-                  className="w-full rounded-lg border border-gray-300 bg-white p-2 text-xs text-navy focus:border-plai focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block font-bold text-navy">Hora Inicio *</label>
-                <input
-                  type="time"
-                  name="startTime"
-                  defaultValue="10:00"
-                  required
-                  className="w-full rounded-lg border border-gray-300 bg-white p-2 text-xs text-navy focus:border-plai focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block font-bold text-navy">Hora Fin *</label>
-                <input
-                  type="time"
-                  name="endTime"
-                  defaultValue="12:30"
-                  required
-                  className="w-full rounded-lg border border-gray-300 bg-white p-2 text-xs text-navy focus:border-plai focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block font-bold text-navy">Horas Computadas</label>
-                <input
-                  type="number"
-                  step="0.5"
-                  min="0.5"
-                  name="hoursUsed"
-                  defaultValue="2.5"
-                  required
-                  className="w-full rounded-lg border border-gray-300 bg-white p-2 text-xs text-navy focus:border-plai focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="sm:col-span-2">
-                <label className="mb-1 block font-bold text-navy">Actividad / Proyecto Realizado *</label>
-                <input
-                  type="text"
-                  name="activity"
-                  required
-                  placeholder="Ej. Taller de Prototipado 3D para prótesis robótica"
-                  className="w-full rounded-lg border border-gray-300 bg-white p-2 text-xs text-navy focus:border-plai focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block font-bold text-navy">Condición al Retorno *</label>
-                <select
-                  name="conditionReturned"
-                  required
-                  className="w-full rounded-lg border border-gray-300 bg-white p-2 text-xs text-navy focus:border-plai focus:outline-none"
-                >
-                  <option value="Excelente">Excelente (Impecable)</option>
-                  <option value="Bueno">Bueno (Sin fallas)</option>
-                  <option value="Observación">Observación (Detalle/Ajuste)</option>
-                  <option value="En revisión">En revisión (Mantenimiento)</option>
-                </select>
-              </div>
-            </div>
-
-            <div>
-              <label className="mb-1 block font-bold text-navy">Observaciones / Notas del Laboratorio</label>
-              <textarea
-                name="notes"
-                rows={2}
-                placeholder="Ej. Equipo devuelto con batería al 100%, accesorios completos y limpieza efectuada."
-                className="w-full rounded-lg border border-gray-300 bg-white p-2 text-xs text-navy focus:border-plai focus:outline-none"
-              ></textarea>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setNewHistoryFormOpen(false)}
-                className="rounded-lg border border-gray-300 px-3 py-1.5 font-semibold text-gray-700 hover:bg-gray-100"
-              >
-                Cancelar
-              </button>
-              <button
-                type="submit"
-                className="rounded-lg bg-plai px-4 py-1.5 font-semibold text-white shadow hover:bg-navy"
-              >
-                Guardar en Bitácora
-              </button>
-            </div>
-          </form>
-        )}
 
         {/* Barra de búsqueda interna */}
         <div className="flex items-center gap-3 border-b border-black/[0.06] bg-white px-6 py-3">
@@ -951,7 +861,7 @@ export default function InventarioPage() {
             <RiSearchLine className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
             <input
               type="text"
-              placeholder="Filtrar por solicitante, proyecto, institución o notas..."
+              placeholder="Filtrar por usuario, correo, dependencia u observaciones..."
               value={historySearch}
               onChange={(e) => setHistorySearch(e.target.value)}
               className="w-full rounded-lg border border-gray-200 py-1.5 pl-8 pr-3 text-xs text-navy placeholder:text-gray-400 focus:border-plai focus:outline-none"
@@ -962,23 +872,36 @@ export default function InventarioPage() {
           </span>
         </div>
 
-        {/* Listado desplazable de registros de uso */}
+        {/* Listado desplazable de registros reales de /api/bitacora */}
         <div className="flex-1 overflow-y-auto p-6">
-          {activeHistoryLogs.length === 0 ? (
+          {historyLoading ? (
+            <div className="py-12 text-center text-xs text-plai-muted">
+              Cargando historial real desde la bitácora...
+            </div>
+          ) : historyError ? (
+            <div
+              role="alert"
+              className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-center text-xs font-semibold text-rose-800"
+            >
+              {historyError}
+            </div>
+          ) : activeHistoryLogs.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-12 text-center text-plai-muted">
               <RiFileList3Line size={40} className="mb-3 text-gray-300" />
-              <p className="font-heading text-sm font-semibold text-navy">No hay registros de uso coincidentes</p>
+              <p className="font-heading text-sm font-semibold text-navy">No hay préstamos registrados para este equipo</p>
               <p className="mt-1 text-xs max-w-sm">
-                No se encontraron bitácoras de préstamo para los filtros seleccionados. Utiliza el botón superior para capturar un nuevo registro.
+                Las entregas y devoluciones registradas en Bitácora de Uso aparecerán aquí automáticamente.
               </p>
             </div>
           ) : (
             <div className="space-y-3">
               {activeHistoryLogs.map((log) => {
+                const condition = log.condicionDevolucion || log.condicionEntrega;
+                const hours = computeLoanHours(log);
                 let badgeColor = 'bg-emerald-50 text-emerald-700 border-emerald-200';
-                if (log.conditionReturned === 'Bueno') badgeColor = 'bg-sky-50 text-sky-700 border-sky-200';
-                if (log.conditionReturned === 'Observación') badgeColor = 'bg-amber-50 text-amber-700 border-amber-200';
-                if (log.conditionReturned === 'En revisión') badgeColor = 'bg-rose-50 text-rose-700 border-rose-200';
+                if (condition === 'Bueno') badgeColor = 'bg-sky-50 text-sky-700 border-sky-200';
+                if (condition === 'Observación' || condition === 'Regular') badgeColor = 'bg-amber-50 text-amber-700 border-amber-200';
+                if (condition === 'En revisión' || condition === 'Dañado') badgeColor = 'bg-rose-50 text-rose-700 border-rose-200';
 
                 return (
                   <div
@@ -986,24 +909,29 @@ export default function InventarioPage() {
                     className="flex flex-col gap-2 rounded-xl border border-black/[0.08] bg-[#FDFDFE] p-4 text-xs transition-shadow hover:shadow-plai-sm"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.04] pb-2">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-bold text-navy">{log.date}</span>
-                        <span className="text-plai-muted">&bull;</span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-bold text-navy">
+                          {formatLocalDateTime(log.fechaEntrega)}
+                        </span>
+                        <span className="text-plai-muted">&rarr;</span>
                         <span className="font-mono text-plai-gray">
-                          {log.startTime} - {log.endTime} ({log.hoursUsed} hrs)
+                          {log.fechaDevolucionReal
+                            ? formatLocalDateTime(log.fechaDevolucionReal)
+                            : `Est. ${formatLocalDateTime(log.fechaDevolucionEstimada)}`}
+                          {hours > 0 ? ` (${hours} hrs)` : ''}
                         </span>
                         {isGlobalHistoryOpen && (
                           <span className="rounded bg-slate-100 px-2 py-0.5 font-heading font-semibold text-slate-700">
-                            {log.deviceName}
+                            {log.equipoNombre} ({log.codigoPlai})
                           </span>
                         )}
                       </div>
                       <div className="flex items-center gap-2">
                         <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[0.7rem] font-bold ${badgeColor}`}>
-                          <RiCheckboxCircleLine size={12} /> Condición: {log.conditionReturned}
+                          <RiCheckboxCircleLine size={12} /> Condición: {condition}
                         </span>
                         <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[0.7rem] font-semibold text-slate-600 uppercase">
-                          {log.status}
+                          {log.estadoPrestamo}
                         </span>
                       </div>
                     </div>
@@ -1011,20 +939,26 @@ export default function InventarioPage() {
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       <div>
                         <span className="block text-[0.7rem] uppercase font-bold text-plai-muted">Usuario / Solicitante</span>
-                        <strong className="text-navy">{log.user}</strong>
-                        {log.institution && (
-                          <span className="block text-plai-muted text-[0.75rem]">{log.institution}</span>
+                        <strong className="text-navy">{log.usuarioNombre}</strong>
+                        <span className="block text-plai-muted text-[0.72rem]">{log.usuarioEmail}</span>
+                        {log.usuarioDependencia && (
+                          <span className="block text-plai-muted text-[0.75rem]">{log.usuarioDependencia}</span>
                         )}
                       </div>
                       <div className="sm:col-span-2">
-                        <span className="block text-[0.7rem] uppercase font-bold text-plai-muted">Actividad / Proyecto</span>
-                        <p className="text-plai-gray font-medium">{log.activity}</p>
+                        <span className="block text-[0.7rem] uppercase font-bold text-plai-muted">Entrega y Accesorios</span>
+                        <p className="text-plai-gray font-medium">
+                          {log.observacionesEntrega || `Entregado por ${log.adminEntrega}`}
+                        </p>
+                        <p className="mt-0.5 text-[0.74rem] text-plai-muted">
+                          Accesorios: {log.accesoriosEntregados}
+                        </p>
                       </div>
                     </div>
 
-                    {log.notes && (
+                    {log.observacionesDevolucion && (
                       <div className="mt-1 rounded-lg bg-[#F4F6F9] px-3 py-2 text-[0.78rem] text-plai-gray">
-                        <strong className="text-navy">Notas de laboratorio:</strong> {log.notes}
+                        <strong className="text-navy">Observaciones de devolución:</strong> {log.observacionesDevolucion}
                       </div>
                     )}
                   </div>
@@ -1037,14 +971,13 @@ export default function InventarioPage() {
         {/* Pie del modal */}
         <div className="flex items-center justify-between border-t border-black/[0.08] bg-[#F8FAFC] px-6 py-3 text-xs">
           <span className="text-plai-muted">
-            Bitácora de trazabilidad de activos de la Plataforma Abierta de Innovación
+            Historial real obtenido desde Bitácora de Uso (Directus)
           </span>
           <button
             type="button"
             onClick={() => {
               setSelectedHistoryEquipment(null);
               setIsGlobalHistoryOpen(false);
-              setNewHistoryFormOpen(false);
             }}
             className="rounded-lg border border-gray-300 bg-white px-4 py-2 font-heading font-semibold text-navy hover:bg-gray-50 shadow-2xs"
           >
@@ -1062,8 +995,19 @@ export default function InventarioPage() {
         <div>
           <div className="mb-1 flex flex-wrap items-center gap-3">
             <h1 className="font-heading text-3xl font-extrabold text-navy">Control de Inventario Tecnológico</h1>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
-              <span className="size-2 rounded-full bg-emerald-500 animate-pulse"></span> MySQL Conectado (MAMP)
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
+                loadError
+                  ? 'border-rose-200 bg-rose-50 text-rose-700'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+              }`}
+            >
+              <span
+                className={`size-2 rounded-full ${
+                  loadError ? 'bg-rose-500' : 'bg-emerald-500 animate-pulse'
+                }`}
+              ></span>
+              {loading ? 'Sincronizando con Directus...' : loadError ? 'Error de conexión Directus' : 'Directus Conectado'}
             </span>
           </div>
           <p className="text-sm text-plai-muted md:text-base">
@@ -1071,6 +1015,15 @@ export default function InventarioPage() {
           </p>
         </div>
       </div>
+
+      {loadError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800"
+        >
+          {loadError}
+        </div>
+      )}
 
       {/* Tarjetas de estadísticas */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -1124,12 +1077,16 @@ export default function InventarioPage() {
 
       {/* Tabla de Equipos con DataTable */}
       <DataTable 
-        title={`Catálogo de Equipos (${filteredData.length} registros)`}
+        title={
+          loading
+            ? 'Cargando catálogo de equipos...'
+            : `Catálogo de Equipos (${filteredData.length} registros)`
+        }
         columns={columns}
         data={filteredData}
-        onAdd={handleAdd}
-        onEdit={handleEdit}
-        onDelete={handleDelete}
+        onAdd={isAdmin ? handleAdd : undefined}
+        onEdit={isAdmin ? handleEdit : undefined}
+        onDelete={isAdmin ? handleDelete : undefined}
         customActions={(item: DeviceItem) => (
           <button
             type="button"
@@ -1137,7 +1094,6 @@ export default function InventarioPage() {
             onClick={() => {
               setSelectedHistoryEquipment(item);
               setIsGlobalHistoryOpen(false);
-              setNewHistoryFormOpen(false);
               setHistorySearch('');
             }}
             title="Ver historial de uso"

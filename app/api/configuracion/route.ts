@@ -17,6 +17,9 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({
         success: true,
         data: {
+          labName: config.labName,
+          labLocation: config.labLocation,
+          adminEmail: config.adminEmail,
           maxReservationHours: config.maxReservationHours,
           maxAdvanceDays: config.maxAdvanceDays,
           allowPublicView: config.allowPublicView,
@@ -41,7 +44,7 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  const auth = await requireSession(['admin']);
+  const auth = await requireSession(['admin', 'colaborador']);
   if (auth.errorResponse) return auth.errorResponse;
 
   try {

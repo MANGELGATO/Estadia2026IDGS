@@ -162,21 +162,35 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Vincular correo del titular antes de validar traslapes: las solicitudes Pendientes
+    // de otros usuarios NO bloquean el horario; solo bloquean Aprobadas/En uso o duplicados propios.
+    const authoritativeEmail = isStaffRole(auth.user.role)
+      ? parsed.data.userEmail || auth.user.email
+      : auth.user.email;
+
     const overlapping = await findOverlappingEquipmentReservationInDB({
       equipoId: device.id,
       fechaUso: parsed.data.date,
       horaInicio: parsed.data.startTime,
       horaFin: parsed.data.endTime,
-      includePending: true,
+      includePending: false,
+      sameUserEmail: authoritativeEmail,
     });
 
     if (overlapping) {
+      const isOwnPending = overlapping.estado === 'Pendiente';
       return NextResponse.json(
         {
           success: false,
-          message: `El equipo "${device.name}" ya cuenta con otra reservación registrada en esa fecha y horario (${String(overlapping.hora_inicio).slice(0, 5)} a ${String(overlapping.hora_fin).slice(0, 5)}).`,
+          message: isOwnPending
+            ? `Ya tienes una solicitud pendiente para "${device.name}" en ese horario (${String(overlapping.hora_inicio).slice(0, 5)} a ${String(overlapping.hora_fin).slice(0, 5)}).`
+            : `El equipo "${device.name}" ya cuenta con una reservación confirmada en esa fecha y horario (${String(overlapping.hora_inicio).slice(0, 5)} a ${String(overlapping.hora_fin).slice(0, 5)}).`,
           errors: {
-            startTime: ['Ya existe una reservación para este equipo en el horario seleccionado.'],
+            startTime: [
+              isOwnPending
+                ? 'Ya registraste una solicitud pendiente para este equipo en ese horario.'
+                : 'Ya existe una reservación confirmada para este equipo en el horario seleccionado.',
+            ],
           },
         },
         { status: 409 }
@@ -189,16 +203,14 @@ export async function POST(req: NextRequest) {
       Cómputo: 'computo-multimedia',
       Drones: 'drones',
       'Fabricación digital': 'fabricacion-digital',
+      'Fabricación Digital': 'fabricacion-digital',
     };
     const catSlug = categorySlugMap[device.category] || 'realidad-virtual';
 
     const id = generateEntityId('res');
     const folio = generateFolio('RES');
 
-    // Vincular correo e ID del titular real (si un admin reserva por otro usuario, no hereda el sub del admin)
-    const authoritativeEmail = isStaffRole(auth.user.role)
-      ? parsed.data.userEmail || auth.user.email
-      : auth.user.email;
+    // Vincular ID del titular real (si un admin reserva por otro usuario, no hereda el sub del admin)
     const titularUsuarioId = await resolveTitularUsuarioIdInDB(authoritativeEmail, auth.user);
 
     const newReserva: ReservacionItem = {

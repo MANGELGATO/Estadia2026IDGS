@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { ArrowRight, Cpu, HardDrive, MapPin, Calendar } from 'lucide-react';
-import { DeviceItem, mockDevices } from '../../lib/mockData';
+import { DeviceItem } from '../../lib/mockData';
 import ReservationForm from './ReservationForm';
 
 const PREVIEW_COUNT = 8;
@@ -34,18 +34,39 @@ const statusClasses: Record<string, string> = {
 };
 
 export default function EquipmentCarousel() {
-  const [devices, setDevices] = useState<DeviceItem[]>(mockDevices);
+  const [devices, setDevices] = useState<DeviceItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [selectedReserveId, setSelectedReserveId] = useState<string | null>(null);
 
   useEffect(() => {
+    let active = true;
     fetch('/api/equipos')
-      .then((res) => res.json())
-      .then((json) => {
-        if (json.success && Array.isArray(json.data) && json.data.length > 0) {
-          setDevices(json.data);
+      .then(async (res) => {
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json?.success || !Array.isArray(json.data)) {
+          throw new Error(json?.message || 'No se pudo cargar el catálogo de equipos.');
+        }
+        return json.data as DeviceItem[];
+      })
+      .then((rows) => {
+        if (active) {
+          setDevices(rows);
+          setError(null);
         }
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (active) {
+          setDevices([]);
+          setError(err instanceof Error ? err.message : 'Error de conexión al consultar equipos.');
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const preview = devices.slice(0, PREVIEW_COUNT);
@@ -75,11 +96,40 @@ export default function EquipmentCarousel() {
         </div>
 
         {/* Carrusel horizontal de tarjetas de equipos */}
+        {loading ? (
+          <div className="flex items-stretch gap-5 overflow-x-auto px-1 pb-5 pt-2">
+            {[1, 2, 3, 4].map((idx) => (
+              <div
+                key={idx}
+                className="h-[310px] w-[280px] shrink-0 animate-pulse rounded-2xl border border-black/[0.06] bg-white p-5"
+              >
+                <div className="mb-4 h-28 rounded-xl bg-slate-100" />
+                <div className="mb-2 h-4 w-3/4 rounded bg-slate-100" />
+                <div className="h-3 w-1/2 rounded bg-slate-100" />
+              </div>
+            ))}
+          </div>
+        ) : error ? (
+          <div
+            role="alert"
+            className="rounded-2xl border border-rose-200 bg-rose-50 px-6 py-8 text-center text-sm font-medium text-rose-800"
+          >
+            {error}
+          </div>
+        ) : preview.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-black/[0.1] bg-white px-6 py-10 text-center text-sm text-plai-muted">
+            Aún no hay equipos registrados en el catálogo.
+          </div>
+        ) : (
         <div className="flex items-stretch gap-5 overflow-x-auto px-1 pb-5 pt-2 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {preview.map((device) => {
             const catColor = categoryColors[device.category] || '#0086ff';
             const catSlug = categorySlugMap[device.category] || 'computo-multimedia';
             const statusBadge = statusClasses[device.status] || 'bg-slate-100 text-slate-700 border-slate-200';
+            const isReservable =
+              device.status === 'Disponible' ||
+              device.status === 'Reservado' ||
+              device.status === 'En uso';
 
             return (
               <div
@@ -133,11 +183,16 @@ export default function EquipmentCarousel() {
                       {device.status}
                     </span>
                     <div className="flex items-center gap-2.5">
-                      {device.status === 'Disponible' && (
+                      {isReservable && (
                         <button
                           type="button"
                           onClick={() => setSelectedReserveId(device.id)}
                           className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[#ed8d1b] px-2.5 py-1 text-[0.7rem] font-bold text-white hover:bg-[#d67a10] transition-colors"
+                          title={
+                            device.status === 'Disponible'
+                              ? 'Solicitar reserva'
+                              : 'Equipo ocupado ahora; puedes reservar otro horario'
+                          }
                         >
                           <Calendar size={11} /> Reservar
                         </button>
@@ -155,6 +210,7 @@ export default function EquipmentCarousel() {
             );
           })}
         </div>
+        )}
 
         <div className="mt-6 flex justify-center">
           <Link

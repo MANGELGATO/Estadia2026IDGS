@@ -303,18 +303,52 @@ describe('POST /api/reservas Route Handler', () => {
     expect(outOfServiceRes.status).toBe(400);
   });
 
-  it('rechaza con 409 traslape de horario en el mismo equipo y no asigna usuarioId del admin al reservar por otro', async () => {
+  it('permite solicitar horario con Pendiente de otro usuario, bloquea duplicados propios y reservas Aprobadas, y permite reservar equipo En uso para fechas futuras', async () => {
     const validDate = addDaysToYmd(getMexicoTodayYmd(), 2);
+    // Una solicitud Pendiente de otro usuario NO debe bloquear el horario a terceros
     mockExistingReservas = [
       {
-        id: 'res-existente',
-        folio: 'RES-EXIST',
+        id: 'res-pendiente-otro',
+        folio: 'RES-PEND-OTRO',
         tipo: 'equipo',
         equipo_id: 'vr-01',
+        usuario_email: 'otra.persona@plai.mx',
         fecha_uso: validDate,
         hora_inicio: '10:00',
         hora_fin: '12:00',
         estado: 'Pendiente',
+      },
+    ];
+
+    const allowedDespiteOtherPending = await POST(
+      new NextRequest('http://localhost:3000/api/reservas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'vr-01',
+          userName: 'Laura Martinez',
+          date: validDate,
+          startTime: '11:00',
+          endTime: '12:30',
+          activity: 'Práctica VR de otra usuaria',
+          acceptPrivacy: true,
+        }),
+      })
+    );
+    expect(allowedDespiteOtherPending.status).toBe(201);
+
+    // Una solicitud Aprobada SÍ bloquea el horario con 409
+    mockExistingReservas = [
+      {
+        id: 'res-aprobada-otro',
+        folio: 'RES-APR-OTRO',
+        tipo: 'equipo',
+        equipo_id: 'vr-01',
+        usuario_email: 'otra.persona@plai.mx',
+        fecha_uso: validDate,
+        hora_inicio: '10:00',
+        hora_fin: '12:00',
+        estado: 'Aprobada',
       },
     ];
 
@@ -328,12 +362,33 @@ describe('POST /api/reservas Route Handler', () => {
           date: validDate,
           startTime: '11:00',
           endTime: '12:30',
-          activity: 'Práctica traslapada',
+          activity: 'Práctica traslapada con aprobada',
           acceptPrivacy: true,
         }),
       })
     );
     expect(overlapRes.status).toBe(409);
+
+    // Un equipo actualmente "En uso" SÍ admite solicitudes para fechas futuras sin traslape
+    mockEquiposStatus = 'En uso';
+    mockExistingReservas = [];
+    const futureWhileInUse = await POST(
+      new NextRequest('http://localhost:3000/api/reservas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'vr-01',
+          userName: 'Laura Martinez',
+          date: addDaysToYmd(getMexicoTodayYmd(), 4),
+          startTime: '10:00',
+          endTime: '11:30',
+          activity: 'Práctica futura en equipo prestado hoy',
+          acceptPrivacy: true,
+        }),
+      })
+    );
+    expect(futureWhileInUse.status).toBe(201);
+    mockEquiposStatus = 'Disponible';
 
     // En otro horario sin traslape, un admin reservando a nombre de otro correo no guarda el sub del admin
     getServerSessionMock.mockResolvedValueOnce({

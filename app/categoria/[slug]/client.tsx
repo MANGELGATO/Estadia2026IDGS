@@ -3,7 +3,7 @@ import { useState, useEffect, use } from 'react';
 import Link from 'next/link';
 import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
-import { mockDevices, DeviceItem } from '../../../lib/mockData';
+import { DeviceItem } from '../../../lib/mockData';
 import { toYouTubeEmbedUrl } from '../../../lib/videoUrl';
 import { addDaysToYmd, getMexicoTodayYmd } from '../../../lib/dateMexico';
 import { ArrowLeft, Lightbulb, Target, CheckCircle2, Box, Layers, Printer, Sparkles, AlertCircle } from 'lucide-react';
@@ -85,17 +85,40 @@ export default function CategoryPage({ params }: { params: Promise<{ slug: strin
   const deviceCategory = categoryToDeviceCategory[resolvedParams.slug];
   const [currentMeta, setCurrentMeta] = useState(fallbackMeta);
   const meta = currentMeta;
-  const [allDevices, setAllDevices] = useState<DeviceItem[]>(mockDevices);
+  const [allDevices, setAllDevices] = useState<DeviceItem[]>([]);
+  const [devicesLoading, setDevicesLoading] = useState(true);
+  const [devicesError, setDevicesError] = useState<string | null>(null);
 
   useEffect(() => {
+    let active = true;
     fetch('/api/equipos')
-      .then(res => res.json())
-      .then(json => {
-        if (json.success && Array.isArray(json.data) && json.data.length > 0) {
-          setAllDevices(json.data);
+      .then(async (res) => {
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json?.success || !Array.isArray(json.data)) {
+          throw new Error(json?.message || 'No se pudo cargar el inventario de equipos.');
+        }
+        return json.data as DeviceItem[];
+      })
+      .then((rows) => {
+        if (active) {
+          setAllDevices(rows);
+          setDevicesError(null);
         }
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (active) {
+          setAllDevices([]);
+          setDevicesError(
+            err instanceof Error ? err.message : 'Error de conexión al consultar equipos.'
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setDevicesLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const devices = allDevices.filter(d => d.category === deviceCategory);
@@ -106,6 +129,7 @@ export default function CategoryPage({ params }: { params: Promise<{ slug: strin
   const [isLoaded, setIsLoaded] = useState(false);
   const [quoteSubmitted, setQuoteSubmitted] = useState(false);
   const [printFolio, setPrintFolio] = useState('');
+  const [printError, setPrintError] = useState<string | null>(null);
   const [isSubmittingPrint, setIsSubmittingPrint] = useState(false);
 
   useEffect(() => {
@@ -261,7 +285,27 @@ export default function CategoryPage({ params }: { params: Promise<{ slug: strin
               <h2 className="font-heading text-2xl font-extrabold tracking-[-0.02em] text-navy sm:text-[1.8rem]">Equipos Disponibles para Solicitar</h2>
             </div>
             
-            {devices.length === 0 ? (
+            {devicesLoading ? (
+              <div className="mt-8 grid grid-cols-1 gap-6 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+                {[1, 2, 3, 4].map((idx) => (
+                  <div
+                    key={idx}
+                    className="h-[320px] animate-pulse rounded-2xl border border-black/[0.06] bg-white p-5"
+                  >
+                    <div className="mb-4 h-32 rounded-xl bg-slate-100" />
+                    <div className="mb-2 h-4 w-3/4 rounded bg-slate-100" />
+                    <div className="h-3 w-1/2 rounded bg-slate-100" />
+                  </div>
+                ))}
+              </div>
+            ) : devicesError ? (
+              <div
+                role="alert"
+                className="rounded-2xl border border-rose-200 bg-rose-50 p-10 text-center text-sm font-medium text-rose-800"
+              >
+                {devicesError}
+              </div>
+            ) : devices.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-black/[0.12] bg-white p-16 text-center text-base text-plai-muted">
                 No hay equipos registrados en esta categoría todavía.
               </div>
@@ -397,12 +441,31 @@ export default function CategoryPage({ params }: { params: Promise<{ slug: strin
                           router.push('/login?callbackUrl=/categoria/fabricacion-digital');
                           return;
                         }
+                        setPrintError(null);
                         setIsSubmittingPrint(true);
                         const fd = new FormData(e.currentTarget);
-                        const filamento = fd.get('filamento') as string;
-                        const marcaColor = fd.get('marcaColor') as string;
-                        const notas = fd.get('notas') as string;
-                        const printerDevice = devices[0] || { id: 'eq-fab-001' };
+                        const filamento = String(fd.get('filamento') || '');
+                        const marcaColor = String(fd.get('marcaColor') || '').trim();
+                        const notas = String(fd.get('notas') || '').trim();
+                        const acceptPrivacy = fd.get('acceptPrivacy') === 'on';
+                        const operativeDevices = devices.filter(
+                          (d) =>
+                            d.status === 'Disponible' ||
+                            d.status === 'Reservado' ||
+                            d.status === 'En uso'
+                        );
+                        const printerDevice =
+                          operativeDevices.find((d) => d.status === 'Disponible') ||
+                          operativeDevices[0];
+
+                        if (!printerDevice) {
+                          setPrintError(
+                            'Actualmente no hay impresoras 3D operativas en el inventario para recibir solicitudes.'
+                          );
+                          setIsSubmittingPrint(false);
+                          return;
+                        }
+
                         const tomorrow = addDaysToYmd(getMexicoTodayYmd(), 1);
 
                         try {
@@ -412,23 +475,57 @@ export default function CategoryPage({ params }: { params: Promise<{ slug: strin
                             body: JSON.stringify({
                               deviceId: printerDevice.id,
                               userName: session?.user?.name || 'Investigador / Alumno PLAi',
-                              userEmail: session?.user?.email || 'user@plai.edu.mx',
+                              userEmail: session?.user?.email || undefined,
                               userInstitution: 'Comunidad Maker PLAi',
                               date: tomorrow,
                               startTime: '10:00',
                               endTime: '12:00',
                               activity: `[IMPRESIÓN 3D - TRAE TU FILAMENTO] Material: ${filamento} (${marcaColor})`,
                               notes: notas || `Impresión 3D con filamento ${filamento} (${marcaColor})`,
-                              acceptedPrivacy: true,
+                              acceptPrivacy,
                             }),
                           });
-                          const json = await res.json();
-                          if (json.data?.id) setPrintFolio(json.data.id);
-                        } catch {}
-                        setIsSubmittingPrint(false);
-                        setQuoteSubmitted(true);
+                          const json = await res.json().catch(() => null);
+                          if (!res.ok || !json?.success) {
+                            const firstErr = json?.errors
+                              ? Object.values(json.errors).flat()[0]
+                              : null;
+                            setPrintError(
+                              (firstErr as string) ||
+                                json?.message ||
+                                'No fue posible registrar la solicitud de impresión 3D.'
+                            );
+                            setIsSubmittingPrint(false);
+                            return;
+                          }
+                          const serverFolio = json.data?.reserva?.folio || json.data?.id;
+                          if (!serverFolio) {
+                            setPrintError(
+                              'El servidor no devolvió un folio oficial. Verifica en Mis Solicitudes antes de reintentar.'
+                            );
+                            setIsSubmittingPrint(false);
+                            return;
+                          }
+                          setPrintFolio(serverFolio);
+                          setQuoteSubmitted(true);
+                        } catch {
+                          setPrintError(
+                            'No se pudo establecer conexión con el servidor. Intenta nuevamente.'
+                          );
+                        } finally {
+                          setIsSubmittingPrint(false);
+                        }
                       }}
                     >
+                      {printError && (
+                        <div
+                          role="alert"
+                          className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs font-semibold text-rose-800"
+                        >
+                          <AlertCircle className="mt-0.5 size-4 shrink-0 text-rose-600" />
+                          <span>{printError}</span>
+                        </div>
+                      )}
                       <div className="flex flex-col gap-2">
                         <label className="font-heading text-[0.9rem] font-bold text-navy">Archivo 3D (.stl, .obj, .3mf) *</label>
                         <input name="archivo3d" type="file" accept=".stl,.obj,.3mf" className="w-full rounded-xl border border-black/[0.08] bg-white px-4 py-3 font-body text-[0.9rem] file:mr-4 file:rounded-full file:border-0 file:bg-plai/10 file:px-4 file:py-2 file:font-heading file:font-semibold file:text-plai" required />
@@ -453,6 +550,16 @@ export default function CategoryPage({ params }: { params: Promise<{ slug: strin
                         <label className="font-heading text-[0.9rem] font-bold text-navy">Parámetros de impresión sugeridos o notas</label>
                         <textarea name="notas" className="w-full rounded-xl border border-black/[0.08] bg-white px-4 py-3 font-body text-[0.9rem] outline-none focus:border-plai" placeholder="Ej. Relleno al 20% giroidal, 4 paredes para resistencia, orientación vertical..." rows={3}></textarea>
                       </div>
+                      <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-black/[0.06] bg-white px-4 py-3 text-xs font-medium text-navy">
+                        <input
+                          type="checkbox"
+                          name="acceptPrivacy"
+                          required
+                          defaultChecked={false}
+                          className="size-4 cursor-pointer accent-[#ed8d1b]"
+                        />
+                        <span>Acepto el Aviso de Privacidad institucional y el compromiso de llevar mi propia bobina de filamento.</span>
+                      </label>
                       <button type="submit" disabled={isSubmittingPrint} className="mt-2 cursor-pointer self-start rounded-xl bg-[#ed8d1b] px-6 py-3 font-heading text-base font-bold text-white transition-all hover:-translate-y-0.5 hover:bg-[#d67a10] shadow-md disabled:opacity-60">
                         {isSubmittingPrint ? 'Registrando solicitud...' : 'Enviar Solicitud de Impresión (Trae tu Filamento)'}
                       </button>

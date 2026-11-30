@@ -114,9 +114,10 @@ export async function PUT(req: NextRequest) {
     const isClosingStatus = effectiveEstado === 'Rechazada' || effectiveEstado === 'Completada';
     const todayMexico = getMexicoTodayYmd();
 
-    // Validar que el admin no reprograme reservaciones hacia fechas u horas pasadas
+    // Validar que el admin no reprograme reservaciones hacia fechas u horas pasadas,
+    // pero permitir editar otros campos (notas, estado, etc.) en reservaciones cuya fecha ya pasó.
     if (fechaUso !== undefined) {
-      if (fechaUso < todayMexico && (!isClosingStatus || fechaUso !== reserva.fechaUso)) {
+      if (fechaUso < todayMexico && fechaUso !== reserva.fechaUso) {
         return NextResponse.json(
           {
             success: false,
@@ -272,16 +273,45 @@ export async function PUT(req: NextRequest) {
         resolvedCodigo = eqById.inventoryNumber;
       }
 
-      // Si se aprueba una reservación de equipo aún sin asignar, intentar asignar un disponible de la categoría
+      // Si se aprueba una reservación de equipo aún sin asignar, buscar un equipo operativo de la categoría
+      // priorizando "Disponible" y permitiendo "Reservado"/"En uso" si no hay conflicto de horario
       if (effectiveEstado === 'Aprobada' && !resolvedEquipoId) {
         const catNorm = normalizeStr(reserva.categoriaId);
-        const disponible = allEquipos.find((e) => {
-          const eqCatNorm = normalizeStr(e.category);
-          return (
-            e.status === 'Disponible' &&
-            (eqCatNorm.includes(catNorm) || (catNorm !== '' && catNorm.includes(eqCatNorm)))
+        const targetFecha = fechaUso ?? reserva.fechaUso;
+        const targetStart = (horaInicio ?? reserva.horaInicio).slice(0, 5);
+        const targetEnd = (horaFin ?? reserva.horaFin).slice(0, 5);
+        const targetStartMin = timeToMinutes(targetStart);
+        const targetEndMin = timeToMinutes(targetEnd);
+
+        const isCategoryMatch = (eqCat: string) => {
+          const eqCatNorm = normalizeStr(eqCat);
+          return eqCatNorm.includes(catNorm) || (catNorm !== '' && catNorm.includes(eqCatNorm));
+        };
+        const hasConflictInMemory = (eqId: string) =>
+          allReservas.some((r) => {
+            if (r.id === id) return false;
+            if (r.equipoId !== eqId) return false;
+            if (r.estado !== 'Aprobada' && r.estado !== 'En uso') return false;
+            if (r.fechaUso !== targetFecha) return false;
+            return (
+              targetStartMin < timeToMinutes(r.horaFin) &&
+              timeToMinutes(r.horaInicio) < targetEndMin
+            );
+          });
+
+        const disponible =
+          allEquipos.find(
+            (e) =>
+              e.status === 'Disponible' &&
+              isCategoryMatch(e.category) &&
+              !hasConflictInMemory(e.id)
+          ) ||
+          allEquipos.find(
+            (e) =>
+              (e.status === 'Reservado' || e.status === 'En uso') &&
+              isCategoryMatch(e.category) &&
+              !hasConflictInMemory(e.id)
           );
-        });
         if (disponible) {
           resolvedEquipoId = disponible.id;
           resolvedCodigo = disponible.inventoryNumber;
@@ -292,6 +322,8 @@ export async function PUT(req: NextRequest) {
     const isTransitioningToEnUso =
       reserva.estado !== 'En uso' &&
       (effectiveEstado === 'En uso' || Boolean(registrarEntregaEnBitacora));
+    const isTransitioningToAprobada =
+      reserva.estado !== 'Aprobada' && effectiveEstado === 'Aprobada';
 
     const updatePayload: Partial<ReservacionItem> = {
       ...(effectiveEstado ? { estado: effectiveEstado } : {}),
@@ -300,7 +332,7 @@ export async function PUT(req: NextRequest) {
       ...(accesoriosIncluidos !== undefined ? { accesoriosIncluidos } : {}),
       ...(condicionSalida ? { condicionSalida } : {}),
       ...(observacionesAdmin !== undefined ? { observacionesAdmin } : {}),
-      aprobadoPor: auth.user.name,
+      ...(isTransitioningToAprobada ? { aprobadoPor: auth.user.name } : {}),
       ...(usuarioNombre ? { usuarioNombre } : {}),
       ...(fechaUso ? { fechaUso } : {}),
       ...(horaInicio ? { horaInicio } : {}),

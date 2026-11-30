@@ -1,6 +1,6 @@
 'use client';
 import { useState, useEffect } from 'react';
-import { DeviceItem, mockDevices } from '../../lib/mockData';
+import { DeviceItem } from '../../lib/mockData';
 import EquipmentCard from './EquipmentCard';
 import ReservationForm from './ReservationForm';
 import { Search, SlidersHorizontal } from 'lucide-react';
@@ -15,21 +15,42 @@ const FILTER_TABS = ['Todos', 'Realidad Virtual', 'Robótica', 'Cómputo', 'Dron
 
 export default function EquipmentFilterGrid({ activeFilter, onFilterChange }: Props) {
   const router = useRouter();
-  const [devices, setDevices] = useState<DeviceItem[]>(mockDevices);
+  const [devices, setDevices] = useState<DeviceItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('Todos los estados');
   const [internalFilter, setInternalFilter] = useState('Todos');
   const [selectedReserveId, setSelectedReserveId] = useState<string | null>(null);
 
   useEffect(() => {
+    let active = true;
     fetch('/api/equipos')
-      .then(res => res.json())
-      .then(json => {
-        if (json.success && Array.isArray(json.data) && json.data.length > 0) {
-          setDevices(json.data);
+      .then(async (res) => {
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json?.success || !Array.isArray(json.data)) {
+          throw new Error(json?.message || 'No se pudo cargar el inventario de equipos.');
+        }
+        return json.data as DeviceItem[];
+      })
+      .then((rows) => {
+        if (active) {
+          setDevices(rows);
+          setError(null);
         }
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (active) {
+          setDevices([]);
+          setError(err instanceof Error ? err.message : 'Error de conexión al consultar equipos.');
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const filter = activeFilter ?? internalFilter;
@@ -120,6 +141,34 @@ export default function EquipmentFilterGrid({ activeFilter, onFilterChange }: Pr
           ))}
         </div>
 
+        {loading ? (
+          <div className="grid grid-cols-1 gap-5 min-[580px]:grid-cols-2 min-[900px]:grid-cols-3 min-[1180px]:grid-cols-4">
+            {[1, 2, 3, 4].map((idx) => (
+              <div
+                key={idx}
+                className="h-[340px] animate-pulse rounded-2xl border border-black/[0.06] bg-white p-5"
+              >
+                <div className="mb-4 h-32 rounded-xl bg-slate-100" />
+                <div className="mb-2 h-4 w-3/4 rounded bg-slate-100" />
+                <div className="h-3 w-1/2 rounded bg-slate-100" />
+              </div>
+            ))}
+          </div>
+        ) : error ? (
+          <div
+            role="alert"
+            className="flex flex-col items-center gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-8 py-12 text-center text-rose-800"
+          >
+            <p className="text-base font-semibold">{error}</p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="cursor-pointer rounded-full bg-rose-600 px-5 py-2 font-heading text-xs font-bold text-white hover:bg-rose-700"
+            >
+              Reintentar
+            </button>
+          </div>
+        ) : (
         <div className="grid grid-cols-1 gap-5 min-[580px]:grid-cols-2 min-[900px]:grid-cols-3 min-[1180px]:grid-cols-4">
           {filtered.map(device => {
             const categorySlugMap: Record<string, string> = {
@@ -141,6 +190,7 @@ export default function EquipmentFilterGrid({ activeFilter, onFilterChange }: Pr
             );
           })}
         </div>
+        )}
 
         {/* Modal de reservación asistida */}
         {selectedReserveId && devices.find(d => d.id === selectedReserveId) && (
@@ -150,16 +200,22 @@ export default function EquipmentFilterGrid({ activeFilter, onFilterChange }: Pr
           />
         )}
 
-        {filtered.length === 0 && (
+        {!loading && !error && filtered.length === 0 && (
           <div className="flex flex-col items-center gap-3 rounded-2xl border-[1.5px] border-dashed border-black/[0.08] bg-white px-8 py-16 text-center">
             <span className="text-[2.5rem]">🔍</span>
-            <p className="text-base text-plai-gray">No se encontraron equipos con los filtros aplicados.</p>
-            <button
-              className="cursor-pointer rounded-full bg-[#ed8d1b] px-6 py-[0.6rem] font-heading text-[0.88rem] font-bold text-white transition-all duration-[250ms] hover:bg-[#d67a10]"
-              onClick={() => { setSearch(''); setStatusFilter('Todos los estados'); onFilterChange?.('Todos'); }}
-            >
-              Limpiar filtros
-            </button>
+            <p className="text-base text-plai-gray">
+              {devices.length === 0
+                ? 'Aún no hay equipos registrados en el catálogo.'
+                : 'No se encontraron equipos con los filtros aplicados.'}
+            </p>
+            {devices.length > 0 && (
+              <button
+                className="cursor-pointer rounded-full bg-[#ed8d1b] px-6 py-[0.6rem] font-heading text-[0.88rem] font-bold text-white transition-all duration-[250ms] hover:bg-[#d67a10]"
+                onClick={() => { setSearch(''); setStatusFilter('Todos los estados'); onFilterChange?.('Todos'); }}
+              >
+                Limpiar filtros
+              </button>
+            )}
           </div>
         )}
       </div>

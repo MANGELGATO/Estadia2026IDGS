@@ -31,7 +31,10 @@ const btnBase =
 
 export default function EquipmentCard({ device, onViewDetails, onReserve }: Props) {
   const catColor = categoryColors[device.category] ?? '#0086ff';
-  const isAvailable = device.status === 'Disponible';
+  const isReservable =
+    device.status === 'Disponible' ||
+    device.status === 'Reservado' ||
+    device.status === 'En uso';
 
   return (
     <div className="group flex flex-col overflow-hidden rounded-2xl border-[1.5px] border-black/[0.08] bg-white transition-all duration-[250ms] hover:-translate-y-1 hover:border-plai/40 hover:shadow-[0_8px_32px_rgba(30,92,167,0.12)]">
@@ -115,17 +118,27 @@ export default function EquipmentCard({ device, onViewDetails, onReserve }: Prop
           {onReserve && (
             <button
               className={`${btnBase} font-bold text-white ${
-                isAvailable
+                isReservable
                   ? 'cursor-pointer bg-[#ed8d1b] hover:bg-[#d67a10]'
                   : 'cursor-not-allowed bg-[#94a3b8] opacity-60'
               }`}
-              onClick={() => isAvailable && onReserve(device.id)}
-              disabled={!isAvailable}
-              title={isAvailable ? 'Solicitar reserva' : 'No disponible para reserva'}
+              onClick={() => isReservable && onReserve(device.id)}
+              disabled={!isReservable}
+              title={
+                device.status === 'Disponible'
+                  ? 'Solicitar reserva'
+                  : isReservable
+                  ? 'Equipo ocupado ahora; puedes reservarlo en otro horario o fecha'
+                  : 'No disponible para reserva'
+              }
               id={`reserve-${device.id}`}
             >
               <Calendar size={14} />
-              {isAvailable ? 'Reservar' : 'No disponible'}
+              {device.status === 'Disponible'
+                ? 'Reservar'
+                : isReservable
+                ? 'Reservar otro horario'
+                : 'No disponible'}
             </button>
           )}
         </div>

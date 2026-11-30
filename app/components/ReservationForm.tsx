@@ -18,7 +18,7 @@ import {
   AlertCircle 
 } from 'lucide-react';
 import PrivacyPolicyModal from './PrivacyPolicyModal';
-import { getMexicoTodayYmd } from '../../lib/dateMexico';
+import { addDaysToYmd, getMexicoTodayYmd } from '../../lib/dateMexico';
 
 interface Props {
   device: DeviceItem;
@@ -48,19 +48,31 @@ export default function ReservationForm({ device, onClose }: Props) {
   const [serverError, setServerError] = useState<string | null>(null);
   const [selectedAccessories, setSelectedAccessories] = useState<string[]>(device.accessories || []);
   const [maxReservationHours, setMaxReservationHours] = useState<number>(2);
+  const [maxAdvanceDays, setMaxAdvanceDays] = useState<number>(14);
+  const [labLocation, setLabLocation] = useState<string>(
+    'Torre C, Ciudad Creativa Digital, Guadalajara, Jalisco'
+  );
 
   useEffect(() => {
     let active = true;
     fetch('/api/configuracion?scope=public')
       .then((res) => (res.ok ? res.json() : null))
       .then((json) => {
-        const hrs = Number(json?.data?.maxReservationHours);
-        if (active && Number.isFinite(hrs) && hrs >= 1 && hrs <= 8) {
+        if (!active || !json?.data) return;
+        const hrs = Number(json.data.maxReservationHours);
+        if (Number.isFinite(hrs) && hrs >= 1 && hrs <= 8) {
           setMaxReservationHours(hrs);
+        }
+        const days = Number(json.data.maxAdvanceDays);
+        if (Number.isFinite(days) && days >= 1 && days <= 90) {
+          setMaxAdvanceDays(days);
+        }
+        if (typeof json.data.labLocation === 'string' && json.data.labLocation.trim()) {
+          setLabLocation(json.data.labLocation.trim());
         }
       })
       .catch(() => {
-        // Conserva el valor por defecto (2 horas)
+        // Conserva los valores por defecto
       });
     return () => {
       active = false;
@@ -139,14 +151,23 @@ export default function ReservationForm({ device, onClose }: Props) {
         }),
       });
 
-      const data = await res.json();
-      if (!res.ok) {
-        setServerError(data.message || 'Error al validar la reservación en servidor');
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        setServerError(data?.message || 'Error al validar la reservación en servidor');
         setIsSubmitting(false);
         return;
       }
 
-      setSubmittedFolio(data.data?.reserva?.folio || data.data?.id || `RES-${Date.now().toString().slice(-4)}`);
+      const serverFolio = data?.data?.reserva?.folio || data?.data?.id;
+      if (!serverFolio || typeof serverFolio !== 'string') {
+        setServerError(
+          'El servidor no devolvió un folio oficial de confirmación. Verifica en "Mis Préstamos" antes de reintentar.'
+        );
+        setIsSubmitting(false);
+        return;
+      }
+
+      setSubmittedFolio(serverFolio);
       setSubmitted(true);
     } catch {
       setServerError('No se pudo establecer conexión con el servidor. Intenta nuevamente.');
@@ -253,7 +274,7 @@ export default function ReservationForm({ device, onClose }: Props) {
               <ShieldCheck size={15} className="text-blue-600" /> Entrega física del equipo:
             </p>
             <p className="text-[11px] text-blue-800 leading-relaxed">
-              Presenta tu identificación oficial vigente y carta responsiva al momento de entrega en <strong>Torre C, Piso 2, Ciudad Creativa Digital</strong> (Lunes a Viernes de 09:00 a 19:00 hrs).
+              Presenta tu identificación oficial vigente y carta responsiva al momento de entrega en <strong>{labLocation}</strong> (Lunes a Viernes de 09:00 a 19:00 hrs).
             </p>
           </div>
 
@@ -309,6 +330,15 @@ export default function ReservationForm({ device, onClose }: Props) {
 
         {/* Form */}
         <form className="flex flex-1 flex-col gap-[1.1rem] overflow-y-auto p-6" onSubmit={handleSubmit}>
+          {(device.status === 'En uso' || device.status === 'Reservado') && (
+            <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+              <AlertCircle size={16} className="mt-0.5 shrink-0 text-amber-600" />
+              <span>
+                Este equipo se encuentra <strong>{device.status}</strong> actualmente, pero puedes solicitarlo para otra fecha u horario libre dentro de los próximos {maxAdvanceDays} días.
+              </span>
+            </div>
+          )}
+
           {serverError && (
             <div
               role="alert"
@@ -395,6 +425,7 @@ export default function ReservationForm({ device, onClose }: Props) {
               required
               id="res-date"
               min={getMexicoTodayYmd()}
+              max={addDaysToYmd(getMexicoTodayYmd(), maxAdvanceDays)}
               value={date}
               onChange={(e) => setDate(e.target.value)}
             />

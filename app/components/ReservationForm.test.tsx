@@ -90,4 +90,33 @@ describe('ReservationForm', () => {
     expect(screen.getByText(/LFPDPPP/i)).toBeInTheDocument();
     expect(screen.getByText(/Identificación oficial vigente/i)).toBeInTheDocument();
   });
+
+  it('muestra error y nunca inventa un folio falso si el servidor responde sin folio', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/configuracion')) {
+        return new Response(
+          JSON.stringify({ success: true, data: { maxReservationHours: 2, maxAdvanceDays: 14 } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({ success: true, data: {} }),
+        { status: 201, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+
+    render(<ReservationForm device={device} onClose={() => {}} />);
+    fireEvent.change(document.getElementById('res-date')!, { target: { value: '2026-12-05' } });
+    fireEvent.change(document.getElementById('res-start')!, { target: { value: '10:00' } });
+    fireEvent.change(document.getElementById('res-end')!, { target: { value: '11:30' } });
+    fireEvent.change(document.getElementById('res-activity')!, { target: { value: 'Práctica VR' } });
+    fireEvent.click(document.getElementById('res-privacy')!);
+    fireEvent.submit(document.getElementById('res-submit')!.closest('form')!);
+
+    const alertBanner = await screen.findByRole('alert');
+    expect(alertBanner).toHaveTextContent(/folio oficial/i);
+    expect(screen.queryByText(/Folio Oficial:/i)).not.toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalled();
+  });
 });

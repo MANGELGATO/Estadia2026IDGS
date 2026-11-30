@@ -221,7 +221,9 @@ export async function proxy(request: NextRequest) {
 
   const isAdminRoute = pathname.startsWith('/admin');
   const isAdminOnlyRoute =
-    pathname.startsWith('/admin/usuarios') || pathname.startsWith('/admin/configuracion');
+    pathname.startsWith('/admin/usuarios') ||
+    pathname.startsWith('/admin/configuracion') ||
+    pathname.startsWith('/admin/categorias');
   const isUsuarioRoute = pathname.startsWith('/usuario');
   const isLoginRoute = pathname === '/login';
 

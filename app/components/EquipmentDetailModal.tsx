@@ -1,7 +1,7 @@
 'use client';
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { DeviceItem, mockApps } from '../../lib/mockData';
+import { AppItem, DeviceItem } from '../../lib/mockData';
 import { X, MapPin, Box, Cpu, Laptop2, Calendar, Tag, Info, HardDrive, Hash, ShieldCheck, FileText } from 'lucide-react';
 
 function useIsMounted() {
@@ -39,7 +39,40 @@ const statusFallback = 'bg-[#fee2e2] text-[#b91c1c]';
 export default function EquipmentDetailModal({ device, onClose, onReserve }: Props) {
   const mounted = useIsMounted();
   const catColor = categoryColors[device.category] ?? '#0086ff';
-  const isAvailable = device.status === 'Disponible';
+  const isReservable =
+    device.status === 'Disponible' ||
+    device.status === 'Reservado' ||
+    device.status === 'En uso';
+  const [compatibleApps, setCompatibleApps] = useState<AppItem[]>([]);
+
+  useEffect(() => {
+    const supportsApps =
+      device.category === 'Realidad Virtual' ||
+      device.category === 'Cómputo' ||
+      Boolean(device.apps && device.apps.length > 0);
+    if (!supportsApps) return;
+
+    let active = true;
+    fetch('/api/aplicaciones')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (!active || !json?.success || !Array.isArray(json.data)) return;
+        const activeApps = (json.data as AppItem[]).filter((a) => a.status !== 'Inactiva');
+        if (device.apps && device.apps.length > 0) {
+          const wanted = new Set(device.apps.map((n) => n.toLowerCase()));
+          setCompatibleApps(activeApps.filter((a) => wanted.has(a.name.toLowerCase())));
+        } else if (device.category === 'Realidad Virtual') {
+          setCompatibleApps(activeApps.filter((a) => a.platform.includes('Meta Quest')));
+        } else if (device.category === 'Cómputo') {
+          setCompatibleApps(activeApps.filter((a) => a.platform.includes('PC')));
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [device.category, device.apps]);
 
   useEffect(() => {
     document.body.style.overflow = 'hidden';
@@ -188,29 +221,25 @@ export default function EquipmentDetailModal({ device, onClose, onReserve }: Pro
             </div>
           )}
 
-          {/* Aplicaciones */}
-          {device.apps && device.apps.length > 0 && (
+          {/* Aplicaciones compatibles desde catálogo real de Directus */}
+          {compatibleApps.length > 0 && (
             <div className="flex flex-col gap-2">
               <h3 className="flex items-center gap-1.5 font-heading text-sm font-bold text-navy">
-                <Laptop2 size={16} className="shrink-0 text-plai" /> Software y Aplicaciones Preinstaladas
+                <Laptop2 size={16} className="shrink-0 text-plai" /> Software y Aplicaciones Compatibles
               </h3>
               <div className="flex flex-wrap gap-1.5">
-                {device.apps.map((a, i) => {
-                  const appData = mockApps.find(app => app.name === a);
-                  const description = appData?.description || 'Aplicación compatible con este equipo.';
-                  return (
-                    <span
-                      key={i}
-                      className="group relative inline-flex items-center gap-1 rounded-full bg-plai/10 px-2.5 py-1 font-heading text-xs font-semibold text-plai"
-                    >
-                      {a}
-                      <Info size={12} className="cursor-help opacity-60 transition-opacity hover:opacity-100" />
-                      <div className="pointer-events-none invisible absolute bottom-full left-1/2 z-[1000] w-48 -translate-x-1/2 -translate-y-1.5 rounded-lg bg-navy p-2 text-center font-body text-[0.7rem] font-medium leading-snug text-white opacity-0 shadow-lg transition-all duration-150 group-hover:visible group-hover:opacity-100">
-                        {description}
-                      </div>
-                    </span>
-                  );
-                })}
+                {compatibleApps.map((app) => (
+                  <span
+                    key={app.id}
+                    className="group relative inline-flex items-center gap-1 rounded-full bg-plai/10 px-2.5 py-1 font-heading text-xs font-semibold text-plai"
+                  >
+                    {app.name}
+                    <Info size={12} className="cursor-help opacity-60 transition-opacity hover:opacity-100" />
+                    <div className="pointer-events-none invisible absolute bottom-full left-1/2 z-[1000] w-52 -translate-x-1/2 -translate-y-1.5 rounded-lg bg-navy p-2 text-center font-body text-[0.7rem] font-medium leading-snug text-white opacity-0 shadow-lg transition-all duration-150 group-hover:visible group-hover:opacity-100">
+                      {app.description || 'Aplicación disponible en el laboratorio PLAi.'}
+                    </div>
+                  </span>
+                ))}
               </div>
             </div>
           )}
@@ -234,16 +263,20 @@ export default function EquipmentDetailModal({ device, onClose, onReserve }: Pro
           </button>
           <button
             className={`flex items-center gap-1.5 rounded-full px-5 py-2 font-heading text-xs sm:text-sm font-bold text-white transition-all ${
-              isAvailable
+              isReservable
                 ? 'cursor-pointer bg-[#ed8d1b] hover:bg-[#d67a10] shadow-sm'
                 : 'cursor-not-allowed bg-gray-400'
             }`}
-            onClick={() => { if (isAvailable) { onReserve(device.id); onClose(); } }}
-            disabled={!isAvailable}
+            onClick={() => { if (isReservable) { onReserve(device.id); onClose(); } }}
+            disabled={!isReservable}
             id={`modal-reserve-${device.id}`}
           >
             <Calendar size={15} />
-            {isAvailable ? 'Solicitar reserva' : 'No disponible'}
+            {device.status === 'Disponible'
+              ? 'Solicitar reserva'
+              : isReservable
+              ? 'Reservar otro horario'
+              : 'No disponible'}
           </button>
         </div>
       </div>

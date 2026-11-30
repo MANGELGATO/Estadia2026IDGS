@@ -40,6 +40,10 @@ const mockCursos = [
   },
 ];
 
+let mockReservas: Array<Record<string, unknown>> = [];
+let failNextReservaCreate = false;
+const deletedCursoIds: string[] = [];
+
 vi.mock('../../../lib/directus', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../lib/directus')>();
   return {
@@ -53,9 +57,20 @@ vi.mock('../../../lib/directus', async (importOriginal) => {
       }),
       getItems: vi.fn(async (collection: string) => {
         if (collection === 'cursos_agenda') return mockCursos;
+        if (collection === 'reservaciones') return [...mockReservas];
         return [];
       }),
-      createItem: vi.fn(async (_col: string, data: Record<string, unknown>) => data),
+      createItem: vi.fn(async (col: string, data: Record<string, unknown>) => {
+        if (col === 'reservaciones' && failNextReservaCreate) {
+          failNextReservaCreate = false;
+          throw new Error('Simulated reservation write failure');
+        }
+        return data;
+      }),
+      deleteItem: vi.fn(async (col: string, id: string) => {
+        if (col === 'cursos_agenda') deletedCursoIds.push(id);
+      }),
+      updateItem: vi.fn(async (_col: string, _id: string, patch: Record<string, unknown>) => patch),
     },
   };
 });
@@ -69,6 +84,9 @@ describe('/api/cursos API Endpoint (privacidad PII y validación Zod)', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockReservas = [];
+    failNextReservaCreate = false;
+    deletedCursoIds.length = 0;
     rateLimiter.reset();
     getServerSessionMock.mockResolvedValue({
       user: {
@@ -165,5 +183,58 @@ describe('/api/cursos API Endpoint (privacidad PII y validación Zod)', () => {
       })
     );
     expect(tooFarRes.status).toBe(400);
+  });
+
+  it('rechaza con 409 un curso que se traslapa con un espacio aprobado y compensa (borra) el curso si falla crear su reservación', async () => {
+    const futureDate = addDaysToYmd(getMexicoTodayYmd(), 4);
+    mockReservas = [
+      {
+        id: 'esp-confirmado-1',
+        folio: 'ESP-CONF-1',
+        tipo: 'espacio',
+        codigo_plai_asignado: 'ESPACIO-AUDITORIO',
+        fecha_uso: futureDate,
+        hora_inicio: '10:00',
+        hora_fin: '12:00',
+        estado: 'Aprobada',
+      },
+    ];
+
+    const conflictRes = await POST(
+      new NextRequest('http://localhost:3000/api/cursos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          solicitanteNombre: 'Usuario Actual',
+          fecha: futureDate,
+          hora: '10:00 - 13:00',
+          titulo: 'Visita masiva en conflicto',
+          asistentes: 80,
+          acceptPrivacy: true,
+        }),
+      })
+    );
+    expect(conflictRes.status).toBe(409);
+
+    // Si falla crear la reservación vinculada, compensa eliminando el curso huérfano y devuelve 500
+    mockReservas = [];
+    failNextReservaCreate = true;
+    const orphanPreventedRes = await POST(
+      new NextRequest('http://localhost:3000/api/cursos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          solicitanteNombre: 'Usuario Actual',
+          fecha: futureDate,
+          hora: '14:00 - 16:00',
+          titulo: 'Curso con fallo de reservación',
+          asistentes: 20,
+          acceptPrivacy: true,
+        }),
+      })
+    );
+    expect(orphanPreventedRes.status).toBe(500);
+    expect(deletedCursoIds).toHaveLength(1);
+    expect(deletedCursoIds[0]).toMatch(/^CUR-/);
   });
 });

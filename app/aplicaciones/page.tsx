@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { mockApps, AppItem } from '../../lib/mockData';
+import { AppItem } from '../../lib/mockData';
 import { ArrowLeft } from 'lucide-react';
 import { useState, useEffect } from 'react';
 
@@ -24,18 +24,39 @@ const categoryColors: Record<string, { color: string; bg: string }> = {
 const ALL_PLATFORMS = ['Todas', 'Meta Quest', 'PC', 'Meta Quest + PC'];
 
 export default function AplicacionesPage() {
-  const [apps, setApps] = useState<AppItem[]>(mockApps);
+  const [apps, setApps] = useState<AppItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [filterPlatform, setFilterPlatform] = useState('Todas');
 
   useEffect(() => {
+    let active = true;
     fetch('/api/aplicaciones')
-      .then(res => res.json())
-      .then(json => {
-        if (json.data && Array.isArray(json.data) && json.data.length > 0) {
-          setApps(json.data);
+      .then(async (res) => {
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json?.success || !Array.isArray(json.data)) {
+          throw new Error(json?.message || 'No se pudo cargar el catálogo de aplicaciones.');
+        }
+        return json.data as AppItem[];
+      })
+      .then((rows) => {
+        if (active) {
+          setApps(rows.filter((a) => a.status !== 'Inactiva'));
+          setError(null);
         }
       })
-      .catch(err => console.error('Error fetching aplicaciones:', err));
+      .catch((err) => {
+        if (active) {
+          setApps([]);
+          setError(err instanceof Error ? err.message : 'Error de conexión al consultar aplicaciones.');
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const filtered = filterPlatform === 'Todas'
@@ -93,6 +114,31 @@ export default function AplicacionesPage() {
           </div>
 
           {/* Grid */}
+          {loading ? (
+            <div className="grid grid-cols-1 gap-5 min-[600px]:grid-cols-2 min-[900px]:grid-cols-3">
+              {[1, 2, 3, 4, 5, 6].map((idx) => (
+                <div
+                  key={idx}
+                  className="h-[180px] animate-pulse rounded-2xl border border-black/[0.06] bg-white p-5"
+                >
+                  <div className="mb-3 h-5 w-1/2 rounded bg-slate-100" />
+                  <div className="mb-2 h-3 w-full rounded bg-slate-100" />
+                  <div className="h-3 w-2/3 rounded bg-slate-100" />
+                </div>
+              ))}
+            </div>
+          ) : error ? (
+            <div
+              role="alert"
+              className="rounded-2xl border border-rose-200 bg-rose-50 p-10 text-center text-sm font-medium text-rose-800"
+            >
+              {error}
+            </div>
+          ) : filtered.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-black/[0.1] bg-white p-12 text-center text-sm text-plai-muted">
+              No hay aplicaciones disponibles para el filtro seleccionado.
+            </div>
+          ) : (
           <div className="grid grid-cols-1 gap-5 min-[600px]:grid-cols-2 min-[900px]:grid-cols-3">
             {filtered.map(app => {
               const catStyle = categoryColors[app.category] || { color: '#6B7280', bg: 'rgba(107,114,128,0.1)' };
@@ -129,6 +175,7 @@ export default function AplicacionesPage() {
               );
             })}
           </div>
+          )}
         </div>
       </div>
     </div>

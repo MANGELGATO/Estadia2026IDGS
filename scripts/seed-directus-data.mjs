@@ -195,7 +195,7 @@ const CONFIG_GENERAL = {
     requireApproval: true,
     maxReservationHours: 2,
     maxAdvanceDays: 14,
-    categorias: ['Realidad Virtual', 'Robótica', 'Fabricación Digital', 'Drones', 'Cómputo'],
+    categorias: ['Realidad Virtual', 'Robótica', 'Fabricación digital', 'Drones', 'Cómputo'],
   },
 };
 
@@ -203,6 +203,7 @@ const CATEGORY_TO_ID = {
   'Realidad Virtual': 'realidad-virtual',
   'Robótica': 'robotica',
   'Fabricación digital': 'fabricacion-digital',
+  'Fabricación Digital': 'fabricacion-digital',
   'Drones': 'drones',
   'Cómputo': 'computo-multimedia',
 };
@@ -224,7 +225,9 @@ function loadOfficialCatalogFromMockData() {
     almacenamiento: d.storage || 'N/A',
     numero_serie: d.serialNumber || `SN-${d.id}`,
     codigo_plai: d.inventoryNumber,
-    estado: d.status || 'Disponible',
+    // Todos los equipos del catálogo inicial nacen "Disponible" para no crear activos
+    // "En uso" o "Reservado" huérfanos sin préstamo ni reservación asociada.
+    estado: 'Disponible',
     ubicacion: d.location || 'Laboratorio de Innovación PLAi',
     especificaciones: d.specs || [],
     accesorios: d.accessories || [],

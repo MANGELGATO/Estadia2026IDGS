@@ -6,15 +6,34 @@ import { addDaysToYmd, getMexicoTodayYmd } from '../../../lib/dateMexico';
 import * as nextAuth from 'next-auth';
 
 const createdRows: Record<string, unknown>[] = [];
+const mockEspacios: Record<string, Record<string, unknown>> = {
+  auditorio: {
+    id: 'auditorio',
+    nombre: 'Auditorio Principal',
+    tipo: 'Auditorio',
+    capacidad: 150,
+    estado: 'Disponible',
+  },
+  'taller-maker': {
+    id: 'taller-maker',
+    nombre: 'Taller de Fabricación Digital (FabLab)',
+    tipo: 'Taller Maker',
+    capacidad: 25,
+    estado: 'Mantenimiento',
+  },
+};
 
 vi.mock('../../../lib/directus', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../lib/directus')>();
   return {
     ...actual,
     directus: {
-      getItemById: vi.fn(async (collection: string) => {
+      getItemById: vi.fn(async (collection: string, id: string) => {
         if (collection === 'configuracion') {
           return { id: 'general', valor: { maxReservationHours: 2, maxAdvanceDays: 14 } };
+        }
+        if (collection === 'espacios') {
+          return mockEspacios[id] ?? null;
         }
         return null;
       }),
@@ -100,5 +119,71 @@ describe('POST /api/solicitudes-espacios — Validación de horario y tipo expl�
     expect(json.data.reserva.horaInicio).toBe('19:30');
     expect(json.data.reserva.horaFin).toBe('20:00');
     expect(createdRows[0].tipo).toBe('espacio');
+  });
+
+  it('valida el espacio contra Directus (400 si no existe, 409 si está en mantenimiento) y bloquea traslape con cursos confirmados', async () => {
+    const validDate = addDaysToYmd(getMexicoTodayYmd(), 3);
+
+    const unknownSpace = await POST(
+      new NextRequest('http://localhost:3000/api/solicitudes-espacios', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          espacioId: 'espacio-inexistente',
+          nombreSolicitante: 'Mariana Gómez',
+          email: 'mariana@plai.mx',
+          fecha: validDate,
+          hora: '10:00',
+          proposito: 'Reunión institucional de prueba',
+          acceptPrivacy: true,
+        }),
+      })
+    );
+    expect(unknownSpace.status).toBe(400);
+
+    const maintenanceSpace = await POST(
+      new NextRequest('http://localhost:3000/api/solicitudes-espacios', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          espacioId: 'taller-maker',
+          nombreSolicitante: 'Mariana Gómez',
+          email: 'mariana@plai.mx',
+          fecha: validDate,
+          hora: '10:00',
+          proposito: 'Taller práctico de impresión 3D',
+          acceptPrivacy: true,
+        }),
+      })
+    );
+    expect(maintenanceSpace.status).toBe(409);
+
+    // Un curso aprobado en la misma fecha y horario debe bloquear la solicitud de espacio (409)
+    createdRows.push({
+      id: 'res-curso-1',
+      folio: 'CUR-20261203-11111111',
+      tipo: 'curso',
+      fecha_uso: validDate,
+      hora_inicio: '10:00',
+      hora_fin: '13:00',
+      estado: 'Aprobada',
+    });
+
+    const blockedByCourse = await POST(
+      new NextRequest('http://localhost:3000/api/solicitudes-espacios', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          espacioId: 'auditorio',
+          nombreSolicitante: 'Mariana Gómez',
+          email: 'mariana@plai.mx',
+          fecha: validDate,
+          hora: '11:00',
+          proposito: 'Conferencia simultánea con visita de 100 personas',
+          acceptPrivacy: true,
+        }),
+      })
+    );
+    expect(blockedByCourse.status).toBe(409);
   });
 });

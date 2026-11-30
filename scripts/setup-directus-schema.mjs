@@ -515,7 +515,8 @@ async function syncMissingFields(col) {
 }
 
 // Colecciones donde la app realmente ejecuta deleteItem (mínimo privilegio)
-const DELETABLE_COLLECTIONS = new Set([c('equipos'), c('aplicaciones')]);
+// Incluye `cursos_agenda` únicamente para compensar cursos huérfanos si falla crear su reservación vinculada.
+const DELETABLE_COLLECTIONS = new Set([c('equipos'), c('aplicaciones'), c('cursos_agenda')]);
 
 function assertOk(res, context) {
   if (!res.ok) {

@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { ArrowRight } from 'lucide-react';
-import { mockApps, AppItem } from '../../lib/mockData';
+import { AppItem } from '../../lib/mockData';
 
 const platformIcon: Record<string, string> = {
   'Meta Quest': '🥽',
@@ -14,17 +14,38 @@ const platformIcon: Record<string, string> = {
 const PREVIEW_COUNT = 8;
 
 export default function AppCarousel() {
-  const [apps, setApps] = useState<AppItem[]>(mockApps);
+  const [apps, setApps] = useState<AppItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    let active = true;
     fetch('/api/aplicaciones')
-      .then(res => res.json())
-      .then(json => {
-        if (json.data && Array.isArray(json.data) && json.data.length > 0) {
-          setApps(json.data);
+      .then(async (res) => {
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json?.success || !Array.isArray(json.data)) {
+          throw new Error(json?.message || 'No se pudo cargar el catálogo de aplicaciones.');
+        }
+        return json.data as AppItem[];
+      })
+      .then((rows) => {
+        if (active) {
+          setApps(rows.filter((a) => a.status !== 'Inactiva'));
+          setError(null);
         }
       })
-      .catch(err => console.error('Error loading apps for carousel:', err));
+      .catch((err) => {
+        if (active) {
+          setApps([]);
+          setError(err instanceof Error ? err.message : 'Error de conexión al consultar aplicaciones.');
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const preview = apps.slice(0, PREVIEW_COUNT);
@@ -49,6 +70,31 @@ export default function AppCarousel() {
           </Link>
         </div>
 
+        {loading ? (
+          <div className="flex items-stretch gap-5 overflow-x-auto px-1 pb-5 pt-2">
+            {[1, 2, 3, 4].map((idx) => (
+              <div
+                key={idx}
+                className="h-[230px] w-[260px] shrink-0 animate-pulse rounded-2xl border border-black/[0.06] bg-white p-5"
+              >
+                <div className="mb-3 size-12 rounded-xl bg-slate-100" />
+                <div className="mb-2 h-4 w-3/4 rounded bg-slate-100" />
+                <div className="h-3 w-full rounded bg-slate-100" />
+              </div>
+            ))}
+          </div>
+        ) : error ? (
+          <div
+            role="alert"
+            className="rounded-2xl border border-rose-200 bg-rose-50 px-6 py-8 text-center text-sm font-medium text-rose-800"
+          >
+            {error}
+          </div>
+        ) : preview.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-black/[0.1] bg-white px-6 py-10 text-center text-sm text-plai-muted">
+            Aún no hay aplicaciones registradas en el catálogo.
+          </div>
+        ) : (
         <div className="flex items-stretch gap-5 overflow-x-auto px-1 pb-5 pt-2 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {preview.map((app) => {
             const visual = app.imageUrl || app.iconUrl || '🎮';
@@ -88,6 +134,7 @@ export default function AppCarousel() {
             );
           })}
         </div>
+        )}
 
         <div className="mt-6 flex justify-center">
           <Link

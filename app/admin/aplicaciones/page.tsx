@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from 'react';
+import { useSession } from 'next-auth/react';
 import DataTable, { Column } from '../../components/admin/DataTable';
 import StatCard from '../../components/admin/StatCard';
 import ConfirmDialog from '../../components/admin/ConfirmDialog';
@@ -72,7 +73,10 @@ const ALL_PLATFORMS: Platform[] = ['Meta Quest', 'PC', 'Meta Quest + PC'];
 const ALL_AGE_RATINGS: AgeRating[] = ['Todas las edades', '3+', '6+', '10+', '12+'];
 
 export default function AplicacionesPage() {
+  const { data: session } = useSession();
+  const isAdmin = session?.user?.role === 'admin';
   const [data, setData] = useState<Application[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<Application | null>(null);
   const [detailItem, setDetailItem] = useState<Application | null>(null);
@@ -103,13 +107,27 @@ export default function AplicacionesPage() {
   useEffect(() => {
     let active = true;
     fetch('/api/aplicaciones')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((json) => {
-        if (active && json?.data && Array.isArray(json.data)) {
-          setData(json.data);
+      .then(async (res) => {
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json?.success || !Array.isArray(json.data)) {
+          throw new Error(json?.message || 'No se pudo cargar el catálogo de aplicaciones.');
+        }
+        return json.data as Application[];
+      })
+      .then((rows) => {
+        if (active) {
+          setData(rows);
+          setLoadError(null);
         }
       })
-      .catch((err) => console.error('Error fetching aplicaciones:', err));
+      .catch((err) => {
+        if (active) {
+          setData([]);
+          setLoadError(
+            err instanceof Error ? err.message : 'Error de conexión al consultar aplicaciones.'
+          );
+        }
+      });
     return () => {
       active = false;
     };
@@ -379,13 +397,22 @@ export default function AplicacionesPage() {
         </div>
       </div>
 
+      {loadError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800"
+        >
+          {loadError}
+        </div>
+      )}
+
       <DataTable
         title={`Aplicaciones (${filteredData.length})`}
         columns={columns}
         data={filteredData}
-        onAdd={handleAdd}
-        onEdit={handleEdit}
-        onDelete={handleDelete}
+        onAdd={isAdmin ? handleAdd : undefined}
+        onEdit={isAdmin ? handleEdit : undefined}
+        onDelete={isAdmin ? handleDelete : undefined}
         addActionLabel="Agregar App"
       />
 
@@ -446,9 +473,11 @@ export default function AplicacionesPage() {
 
             <div className="flex justify-end gap-3">
               <button className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 transition-colors hover:bg-gray-100" onClick={() => setIsDetailOpen(false)}>Cerrar</button>
-              <button className="rounded-lg bg-plai px-5 py-2 text-sm font-semibold text-white shadow-md transition-all hover:bg-plai-dark" onClick={() => { setIsDetailOpen(false); handleEdit(detailItem); }}>
-                Editar
-              </button>
+              {isAdmin && (
+                <button className="rounded-lg bg-plai px-5 py-2 text-sm font-semibold text-white shadow-md transition-all hover:bg-plai-dark" onClick={() => { setIsDetailOpen(false); handleEdit(detailItem); }}>
+                  Editar
+                </button>
+              )}
             </div>
           </div>
         </div>

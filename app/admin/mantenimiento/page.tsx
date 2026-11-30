@@ -8,23 +8,25 @@ import { DeviceItem } from '../../../lib/mockData';
 import { IncidenciaItem } from '../../../lib/db';
 
 const statusConfig: Record<string, { bg: string; color: string }> = {
-  Reportada:         { bg: 'rgba(239,68,68,0.12)',    color: '#DC2626' },
-  'En diagnóstico':  { bg: 'rgba(245,158,11,0.12)', color: '#D97706' },
-  'En reparación':   { bg: 'rgba(0,134,255,0.12)',   color: '#0086ff' },
-  'Esperando piezas':{ bg: 'rgba(147,51,234,0.12)',  color: '#9333ea' },
-  Resuelta:          { bg: 'rgba(16,185,129,0.12)',   color: '#059669' },
+  Reportada: { bg: 'rgba(239,68,68,0.12)', color: '#DC2626' },
+  'En diagnóstico': { bg: 'rgba(245,158,11,0.12)', color: '#D97706' },
+  'En reparación': { bg: 'rgba(0,134,255,0.12)', color: '#0086ff' },
+  'Esperando piezas': { bg: 'rgba(147,51,234,0.12)', color: '#9333ea' },
+  Resuelta: { bg: 'rgba(16,185,129,0.12)', color: '#059669' },
 };
 
 const severidadConfig: Record<string, { bg: string; color: string }> = {
-  Crítica: { bg: 'rgba(239,68,68,0.15)',    color: '#DC2626' },
-  Alta:    { bg: 'rgba(249,115,22,0.15)',   color: '#EA580C' },
-  Media:   { bg: 'rgba(245,158,11,0.15)',   color: '#D97706' },
-  Baja:    { bg: 'rgba(107,114,128,0.15)',  color: '#4B5563' },
+  Crítica: { bg: 'rgba(239,68,68,0.15)', color: '#DC2626' },
+  Alta: { bg: 'rgba(249,115,22,0.15)', color: '#EA580C' },
+  Media: { bg: 'rgba(245,158,11,0.15)', color: '#D97706' },
+  Baja: { bg: 'rgba(107,114,128,0.15)', color: '#4B5563' },
 };
 
 export default function MantenimientoPage() {
   const [data, setData] = useState<IncidenciaItem[]>([]);
   const [equipos, setEquipos] = useState<DeviceItem[]>([]);
+  const [maintenanceAlertDays, setMaintenanceAlertDays] = useState<number>(30);
+  const [nowMs, setNowMs] = useState<number>(0);
 
   // Modals
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -36,10 +38,12 @@ export default function MantenimientoPage() {
 
   const fetchData = async () => {
     try {
-      const [resInc, resEq] = await Promise.all([
+      const [resInc, resEq, resCfg] = await Promise.all([
         fetch('/api/mantenimiento'),
         fetch('/api/equipos'),
+        fetch('/api/configuracion'),
       ]);
+      setNowMs(Date.now());
       if (resInc.ok) {
         const jsonInc = await resInc.json();
         if (jsonInc.data) setData(jsonInc.data);
@@ -48,6 +52,13 @@ export default function MantenimientoPage() {
         const jsonEq = await resEq.json();
         if (jsonEq.data) setEquipos(jsonEq.data);
       }
+      if (resCfg.ok) {
+        const jsonCfg = await resCfg.json();
+        const days = Number(jsonCfg?.data?.maintenanceAlertDays);
+        if (Number.isFinite(days) && days >= 1) {
+          setMaintenanceAlertDays(days);
+        }
+      }
     } catch (err) {
       console.error('Error cargando datos de mantenimiento:', err);
     }
@@ -55,9 +66,14 @@ export default function MantenimientoPage() {
 
   useEffect(() => {
     let active = true;
-    Promise.all([fetch('/api/mantenimiento'), fetch('/api/equipos')])
-      .then(async ([resInc, resEq]) => {
+    Promise.all([
+      fetch('/api/mantenimiento'),
+      fetch('/api/equipos'),
+      fetch('/api/configuracion'),
+    ])
+      .then(async ([resInc, resEq, resCfg]) => {
         if (!active) return;
+        setNowMs(Date.now());
         if (resInc.ok) {
           const jsonInc = await resInc.json();
           if (active && jsonInc.data) setData(jsonInc.data);
@@ -65,6 +81,13 @@ export default function MantenimientoPage() {
         if (resEq.ok) {
           const jsonEq = await resEq.json();
           if (active && jsonEq.data) setEquipos(jsonEq.data);
+        }
+        if (resCfg.ok) {
+          const jsonCfg = await resCfg.json();
+          const days = Number(jsonCfg?.data?.maintenanceAlertDays);
+          if (active && Number.isFinite(days) && days >= 1) {
+            setMaintenanceAlertDays(days);
+          }
         }
       })
       .catch((err) => console.error('Error cargando datos de mantenimiento:', err));
@@ -82,10 +105,19 @@ export default function MantenimientoPage() {
     setSelectedDevice(found || null);
   };
 
+  const isIncidentOverdue = (inc: IncidenciaItem): boolean => {
+    if (inc.estado === 'Resuelta' || !inc.fechaReporte || nowMs === 0) return false;
+    const reportedMs = new Date(inc.fechaReporte).getTime();
+    if (Number.isNaN(reportedMs)) return false;
+    const elapsedDays = (nowMs - reportedMs) / (1000 * 60 * 60 * 24);
+    return elapsedDays >= maintenanceAlertDays;
+  };
+
   const abiertas = data.filter(r => r.estado !== 'Resuelta').length;
   const enReparacion = data.filter(r => r.estado === 'En reparación' || r.estado === 'En diagnóstico').length;
   const resueltas = data.filter(r => r.estado === 'Resuelta').length;
   const criticas = data.filter(r => (r.severidad === 'Alta' || r.severidad === 'Crítica') && r.estado !== 'Resuelta').length;
+  const vencidasPorAlerta = data.filter(isIncidentOverdue);
 
   const filteredData = filterStatus === 'Todas' ? data : data.filter(r => r.estado === filterStatus);
 
@@ -248,8 +280,15 @@ export default function MantenimientoPage() {
     {
       key: 'fechaReporte',
       label: 'Fecha',
-      render: (v: string) => (
-        <span className="text-xs text-plai-muted font-mono">{String(v).split('T')[0]}</span>
+      render: (v: string, item: IncidenciaItem) => (
+        <div className="flex flex-col gap-0.5">
+          <span className="text-xs text-plai-muted font-mono">{String(v).split('T')[0]}</span>
+          {isIncidentOverdue(item) && (
+            <span className="inline-block w-fit rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+              &gt; {maintenanceAlertDays} días abierta
+            </span>
+          )}
+        </div>
       ),
     },
   ];
@@ -265,6 +304,22 @@ export default function MantenimientoPage() {
         </div>
       </div>
 
+      {vencidasPorAlerta.length > 0 && (
+        <div
+          role="alert"
+          className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900"
+        >
+          <RiAlertLine className="mt-0.5 shrink-0 text-lg text-amber-600" />
+          <div>
+            <strong className="font-heading font-bold">
+              Alerta de Mantenimiento ({maintenanceAlertDays} días configurados):
+            </strong>{' '}
+            Existen <strong>{vencidasPorAlerta.length}</strong> incidencia(s) abierta(s) con más de{' '}
+            {maintenanceAlertDays} días sin resolver.
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard title="Incidencias Abiertas" value={abiertas} icon={<RiAlertLine />} variant="danger" />
         <StatCard title="En Diagnóstico / Reparación" value={enReparacion} icon={<RiTimeLine />} variant="warning" />
@@ -275,13 +330,12 @@ export default function MantenimientoPage() {
       {/* Filter Tabs */}
       <div className="flex flex-wrap gap-2">
         {['Todas', 'Reportada', 'En diagnóstico', 'En reparación', 'Esperando piezas', 'Resuelta'].map(s => (
-          <button 
-            key={s} 
-            className={`cursor-pointer rounded-lg px-4 py-2 text-xs font-semibold transition-all ${
-              filterStatus === s 
-                ? 'bg-plai text-white shadow-sm' 
-                : 'border border-black/[0.08] bg-white text-gray-700 hover:bg-gray-100'
-            }`} 
+          <button
+            key={s}
+            className={`cursor-pointer rounded-lg px-4 py-2 text-xs font-semibold transition-all ${filterStatus === s
+              ? 'bg-plai text-white shadow-sm'
+              : 'border border-black/[0.08] bg-white text-gray-700 hover:bg-gray-100'
+              }`}
             onClick={() => setFilterStatus(s)}
           >
             {s}
@@ -306,8 +360,8 @@ export default function MantenimientoPage() {
               <h2 className="font-heading text-xl font-bold text-navy md:text-2xl">
                 {editingItem ? `Actualizar Incidencia: ${editingItem.folio}` : 'Reportar Incidencia de Equipo'}
               </h2>
-              <button 
-                className="flex size-8 items-center justify-center rounded-lg text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900" 
+              <button
+                className="flex size-8 items-center justify-center rounded-lg text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900"
                 onClick={() => setIsModalOpen(false)}
               >
                 <RiCloseLine className="text-xl" />
@@ -403,24 +457,24 @@ export default function MantenimientoPage() {
 
                     <div className="flex flex-col gap-1.5">
                       <label className="text-xs font-bold uppercase tracking-wider text-navy">Técnico responsable asignado</label>
-                      <input 
-                        type="text" 
-                        name="tecnicoResponsable" 
-                        className="w-full rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm text-gray-800 transition-all focus:border-plai focus:outline-none focus:ring-2 focus:ring-plai/20" 
-                        defaultValue="Técnico de Laboratorio PLAi" 
-                        required 
+                      <input
+                        type="text"
+                        name="tecnicoResponsable"
+                        className="w-full rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm text-gray-800 transition-all focus:border-plai focus:outline-none focus:ring-2 focus:ring-plai/20"
+                        defaultValue="Técnico de Laboratorio PLAi"
+                        required
                       />
                     </div>
                   </div>
 
                   <div className="flex flex-col gap-1.5">
                     <label className="text-xs font-bold uppercase tracking-wider text-navy">Descripción detallada de la incidencia</label>
-                    <textarea 
-                      name="descripcion" 
-                      className="w-full resize-y rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm text-gray-800 transition-all focus:border-plai focus:outline-none focus:ring-2 focus:ring-plai/20" 
-                      rows={3} 
-                      required 
-                      placeholder="Describe la anomalía detectada, síntomas o piezas involucradas..." 
+                    <textarea
+                      name="descripcion"
+                      className="w-full resize-y rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm text-gray-800 transition-all focus:border-plai focus:outline-none focus:ring-2 focus:ring-plai/20"
+                      rows={3}
+                      required
+                      placeholder="Describe la anomalía detectada, síntomas o piezas involucradas..."
                     />
                   </div>
 
@@ -453,23 +507,23 @@ export default function MantenimientoPage() {
 
                     <div className="flex flex-col gap-1.5">
                       <label className="text-xs font-bold uppercase tracking-wider text-navy">Técnico a cargo</label>
-                      <input 
-                        type="text" 
-                        name="tecnicoResponsable" 
-                        className="w-full rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm text-gray-800" 
-                        defaultValue={editingItem.tecnicoResponsable} 
+                      <input
+                        type="text"
+                        name="tecnicoResponsable"
+                        className="w-full rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm text-gray-800"
+                        defaultValue={editingItem.tecnicoResponsable}
                       />
                     </div>
                   </div>
 
                   <div className="flex flex-col gap-1.5">
                     <label className="text-xs font-bold uppercase tracking-wider text-navy">Acciones realizadas / Solución técnica</label>
-                    <textarea 
-                      name="accionesRealizadas" 
-                      className="w-full resize-y rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm text-gray-800 transition-all focus:border-plai focus:outline-none focus:ring-2 focus:ring-plai/20" 
-                      rows={3} 
-                      defaultValue={editingItem.accionesRealizadas || ''} 
-                      placeholder="Indica qué piezas se sustituyeron, pruebas de funcionamiento realizadas, calibración efectuada, etc." 
+                    <textarea
+                      name="accionesRealizadas"
+                      className="w-full resize-y rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm text-gray-800 transition-all focus:border-plai focus:outline-none focus:ring-2 focus:ring-plai/20"
+                      rows={3}
+                      defaultValue={editingItem.accionesRealizadas || ''}
+                      placeholder="Indica qué piezas se sustituyeron, pruebas de funcionamiento realizadas, calibración efectuada, etc."
                     />
                   </div>
 
@@ -480,15 +534,15 @@ export default function MantenimientoPage() {
               )}
 
               <div className="mt-4 flex justify-end gap-3">
-                <button 
-                  type="button" 
-                  className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 transition-colors hover:bg-gray-100" 
+                <button
+                  type="button"
+                  className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 transition-colors hover:bg-gray-100"
                   onClick={() => setIsModalOpen(false)}
                 >
                   Cancelar
                 </button>
-                <button 
-                  type="submit" 
+                <button
+                  type="submit"
                   className="rounded-lg bg-plai px-5 py-2 text-sm font-semibold text-white shadow-md transition-all hover:bg-plai-dark"
                 >
                   {editingItem ? 'Guardar Cambios' : 'Registrar Incidencia'}
