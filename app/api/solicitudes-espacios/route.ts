@@ -107,15 +107,16 @@ export async function POST(req: NextRequest) {
     const [h, m] = parsed.data.hora.split(':').map(Number);
     const startMinutes = h * 60 + m;
     const OPENING_MINUTES = 8 * 60; // 08:00
+    const MAX_START_MINUTES = 19 * 60 + 30; // 19:30 (alineado con max="19:30" del formulario)
     const CLOSING_MINUTES = 20 * 60; // 20:00
 
-    if (startMinutes < OPENING_MINUTES || startMinutes >= CLOSING_MINUTES) {
+    if (startMinutes < OPENING_MINUTES || startMinutes > MAX_START_MINUTES) {
       return NextResponse.json(
         {
           success: false,
-          message: 'El horario permitido para solicitudes de espacio es de 08:00 a 19:59 (cierre a las 20:00).',
+          message: 'El horario permitido para solicitudes de espacio es de 08:00 a 19:30 (cierre a las 20:00).',
           errors: {
-            hora: ['Selecciona una hora de inicio entre 08:00 y 19:59 (el laboratorio cierra a las 20:00).'],
+            hora: ['Selecciona una hora de inicio entre 08:00 y 19:30 (el laboratorio cierra a las 20:00).'],
           },
         },
         { status: 400 }

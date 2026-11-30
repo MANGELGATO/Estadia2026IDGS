@@ -10,6 +10,7 @@ import {
   ReservacionItem,
   BitacoraItem,
 } from '../../../lib/db';
+import { directus, DirectusError } from '../../../lib/directus';
 import { requireSession, isStaffRole } from '../../../lib/authGuard';
 import { logger } from '../../../lib/logger';
 import { mexicoLocalToUtcIso } from '../../../lib/dateMexico';
@@ -255,6 +256,7 @@ export async function PUT(req: NextRequest) {
     if (isTransitioningToEnUso && requiresEquipment) {
       const assignedDevice = allEquipos.find((e) => e.id === resolvedEquipoId);
       if (assignedDevice) {
+        const previousDeviceStatus = assignedDevice.status;
         const nowUtcIso = new Date().toISOString();
         const estDate = fechaUso || reserva.fechaUso;
         const estTime = (horaFin || reserva.horaFin || '14:00').slice(0, 5);
@@ -283,10 +285,26 @@ export async function PUT(req: NextRequest) {
           observacionesEntrega: `Entrega vinculada a reservación ${reserva.folio}: ${actividad || reserva.actividad}`,
           adminEntrega: auth.user.name,
         };
-        // updateReservacionInDB ya validó y transicionó el equipo a 'En uso'
-        await insertBitacoraEntregaInDB(bitItem, id, {
-          skipEquipoTransition: effectiveEstado === 'En uso',
-        });
+        try {
+          // updateReservacionInDB ya validó y transicionó el equipo a 'En uso'
+          await insertBitacoraEntregaInDB(bitItem, id, {
+            skipEquipoTransition: effectiveEstado === 'En uso',
+          });
+        } catch (bitError) {
+          // Compensación: si falló crear el registro en bitácora, revertir la reservación
+          // y el estado del equipo para no dejar ambos atorados en "En uso" sin préstamo.
+          await directus
+            .updateItem('reservaciones', id, {
+              estado: reserva.estado,
+              equipo_id: reserva.equipoId ?? null,
+              codigo_plai_asignado: reserva.codigoPlaiAsignado ?? null,
+            })
+            .catch(() => {});
+          await directus
+            .updateItem('equipos', assignedDevice.id, { estado: previousDeviceStatus })
+            .catch(() => {});
+          throw bitError;
+        }
       }
     }
 
@@ -307,6 +325,12 @@ export async function PUT(req: NextRequest) {
       return NextResponse.json(
         { success: false, message: error.message },
         { status: 409 }
+      );
+    }
+    if (error instanceof DirectusError && error.status === 503) {
+      return NextResponse.json(
+        { success: false, message: 'El servicio de datos no está disponible temporalmente.' },
+        { status: 503 }
       );
     }
     logger.error('Error al actualizar reservación', { path: '/api/reservaciones' }, error);

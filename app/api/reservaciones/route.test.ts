@@ -43,75 +43,84 @@ const state = {
   equipos: [] as MockEquipo[],
   reservaciones: [] as MockReserva[],
   bitacora_uso: [] as MockBitacora[],
+  failNextBitacoraCreate: false,
 };
 
-vi.mock('../../../lib/directus', () => ({
-  directus: {
-    getItems: vi.fn(async (collection: string, params?: Record<string, string | number>) => {
-      if (collection === 'equipos') return [...state.equipos];
-      if (collection === 'reservaciones') {
-        return state.reservaciones.filter((r) => {
-          if (params?.['filter[equipo_id][_eq]'] && r.equipo_id !== params['filter[equipo_id][_eq]']) {
-            return false;
+vi.mock('../../../lib/directus', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../lib/directus')>();
+  return {
+    ...actual,
+    directus: {
+      getItems: vi.fn(async (collection: string, params?: Record<string, string | number>) => {
+        if (collection === 'equipos') return [...state.equipos];
+        if (collection === 'reservaciones') {
+          return state.reservaciones.filter((r) => {
+            if (params?.['filter[equipo_id][_eq]'] && r.equipo_id !== params['filter[equipo_id][_eq]']) {
+              return false;
+            }
+            if (params?.['filter[estado][_eq]'] && r.estado !== params['filter[estado][_eq]']) {
+              return false;
+            }
+            return true;
+          });
+        }
+        if (collection === 'bitacora_uso') {
+          return state.bitacora_uso.filter((b) => {
+            if (params?.['filter[equipo_id][_eq]'] && b.equipo_id !== params['filter[equipo_id][_eq]']) {
+              return false;
+            }
+            if (
+              params?.['filter[estado_prestamo][_eq]'] &&
+              b.estado_prestamo !== params['filter[estado_prestamo][_eq]']
+            ) {
+              return false;
+            }
+            return true;
+          });
+        }
+        return [];
+      }),
+      getItemById: vi.fn(async (collection: string, id: string) => {
+        if (collection === 'configuracion') {
+          return { id: 'general', valor: { maxReservationHours: 2, maxAdvanceDays: 14 } };
+        }
+        if (collection === 'equipos') return state.equipos.find((e) => e.id === id) ?? null;
+        if (collection === 'reservaciones') return state.reservaciones.find((r) => r.id === id) ?? null;
+        if (collection === 'bitacora_uso') return state.bitacora_uso.find((b) => b.id === id) ?? null;
+        return null;
+      }),
+      updateItem: vi.fn(async (collection: string, id: string, patch: Record<string, unknown>) => {
+        if (collection === 'equipos') {
+          const eq = state.equipos.find((e) => e.id === id);
+          if (!eq) throw new Error('Equipo not found');
+          Object.assign(eq, patch);
+          return { ...eq };
+        }
+        if (collection === 'reservaciones') {
+          const res = state.reservaciones.find((r) => r.id === id);
+          if (!res) throw new Error('Reserva not found');
+          Object.assign(res, patch);
+          return { ...res };
+        }
+        return patch;
+      }),
+      createItem: vi.fn(async (collection: string, data: Record<string, unknown>) => {
+        if (collection === 'bitacora_uso') {
+          if (state.failNextBitacoraCreate) {
+            state.failNextBitacoraCreate = false;
+            throw new Error('Simulated bitacora creation failure');
           }
-          if (params?.['filter[estado][_eq]'] && r.estado !== params['filter[estado][_eq]']) {
-            return false;
-          }
-          return true;
-        });
-      }
-      if (collection === 'bitacora_uso') {
-        return state.bitacora_uso.filter((b) => {
-          if (params?.['filter[equipo_id][_eq]'] && b.equipo_id !== params['filter[equipo_id][_eq]']) {
-            return false;
-          }
-          if (
-            params?.['filter[estado_prestamo][_eq]'] &&
-            b.estado_prestamo !== params['filter[estado_prestamo][_eq]']
-          ) {
-            return false;
-          }
-          return true;
-        });
-      }
-      return [];
-    }),
-    getItemById: vi.fn(async (collection: string, id: string) => {
-      if (collection === 'configuracion') {
-        return { id: 'general', valor: { maxReservationHours: 2, maxAdvanceDays: 14 } };
-      }
-      if (collection === 'equipos') return state.equipos.find((e) => e.id === id) ?? null;
-      if (collection === 'reservaciones') return state.reservaciones.find((r) => r.id === id) ?? null;
-      if (collection === 'bitacora_uso') return state.bitacora_uso.find((b) => b.id === id) ?? null;
-      return null;
-    }),
-    updateItem: vi.fn(async (collection: string, id: string, patch: Record<string, unknown>) => {
-      if (collection === 'equipos') {
-        const eq = state.equipos.find((e) => e.id === id);
-        if (!eq) throw new Error('Equipo not found');
-        Object.assign(eq, patch);
-        return { ...eq };
-      }
-      if (collection === 'reservaciones') {
-        const res = state.reservaciones.find((r) => r.id === id);
-        if (!res) throw new Error('Reserva not found');
-        Object.assign(res, patch);
-        return { ...res };
-      }
-      return patch;
-    }),
-    createItem: vi.fn(async (collection: string, data: Record<string, unknown>) => {
-      if (collection === 'bitacora_uso') {
-        state.bitacora_uso.push({
-          id: String(data.id),
-          equipo_id: String(data.equipo_id),
-          estado_prestamo: String(data.estado_prestamo || 'Activo'),
-        });
-      }
-      return data;
-    }),
-  },
-}));
+          state.bitacora_uso.push({
+            id: String(data.id),
+            equipo_id: String(data.equipo_id),
+            estado_prestamo: String(data.estado_prestamo || 'Activo'),
+          });
+        }
+        return data;
+      }),
+    },
+  };
+});
 
 vi.mock('next-auth', () => ({
   getServerSession: vi.fn(),
@@ -599,5 +608,35 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
       })
     );
     expect(partialInverted.status).toBe(400);
+  });
+
+  it('revierte reservación y equipo si falla crear el registro en bitácora durante la entrega', async () => {
+    // Aprobar res-1 con vr-01
+    await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'res-1', estado: 'Aprobada', equipoId: 'vr-01' }),
+      })
+    );
+    expect(state.equipos[0].estado).toBe('Reservado');
+    expect(state.reservaciones[0].estado).toBe('Aprobada');
+
+    // Simular fallo al crear bitacora_uso -> debe compensar ambos estados
+    state.failNextBitacoraCreate = true;
+    const failedDelivery = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'res-1',
+          estado: 'En uso',
+          registrarEntregaEnBitacora: true,
+        }),
+      })
+    );
+    expect(failedDelivery.status).toBe(500);
+    expect(state.reservaciones[0].estado).toBe('Aprobada');
+    expect(state.equipos[0].estado).toBe('Reservado');
   });
 });

@@ -12,6 +12,9 @@ import {
 import { env } from './lib/env';
 import { logger } from './lib/logger';
 
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+const BODY_METHODS = new Set(['POST', 'PUT', 'PATCH']);
+
 function getOriginSafe(rawUrl?: string): string | null {
   if (!rawUrl) return null;
   try {
@@ -72,15 +75,17 @@ export function buildCspHeader(nonce: string): string {
 /**
  * Proxy de seguridad de Next.js 16 (reemplazo normativo de middleware.ts).
  * - Genera CSP estricta con nonce único por petición y origen de Keycloak en runtime.
+ * - Aplica defensa CSRF global (`Origin` + `Content-Type`) en TODO POST/PUT/PATCH/DELETE bajo `/api/`
+ *   (excepto `/api/auth`, protegido por NextAuth y `federated-logout`), bloqueando formularios
+ *   `enctype="text/plain"` y peticiones cross-subdomain desde otras apps de `*.plai.mx`.
  * - Protege las rutas privadas `/admin/*` y `/usuario/*` verificando el JWT firmado por NextAuth.js.
- * - Aplica Rate Limiting (dimensionado para salones compartiendo NAT) y protección CSRF.
+ * - Aplica Rate Limiting dimensionado para salones compartiendo NAT.
  */
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const ip = getClientIp(request);
 
   // 1. Rate Limiting en inicio de sesión: cuenta SOLO `POST /api/auth/signin*` (NO `/callback`).
-  //    La fuerza bruta de contraseñas la controla Keycloak; este límite protege la ruta NextAuth.
   const isAuthSignInPost =
     request.method === 'POST' && pathname.startsWith('/api/auth/signin');
 
@@ -99,22 +104,41 @@ export async function proxy(request: NextRequest) {
     }
   }
 
+  // 2. Protección CSRF global para TODAS las mutaciones bajo /api/ (excepto /api/auth)
   if (
-    request.method === 'POST' &&
-    (pathname === '/api/reservas' ||
-      pathname === '/api/solicitudes-espacios' ||
-      pathname === '/api/cursos')
+    pathname.startsWith('/api/') &&
+    !pathname.startsWith('/api/auth/') &&
+    MUTATING_METHODS.has(request.method)
   ) {
-    // 1.1 Protección CSRF: validación de origen contra el host de la petición
+    const host = request.headers.get('host') || request.nextUrl.host;
     const origin = request.headers.get('origin');
-    const host = request.headers.get('host');
-    if (origin && host) {
+    const referer = request.headers.get('referer');
+    const secFetchSite = request.headers.get('sec-fetch-site');
+
+    // 2.1 Rechazar explícitamente peticiones marcadas como cross-site por el navegador
+    if (secFetchSite === 'cross-site') {
+      logger.warn('Mutación API cross-site bloqueada por Sec-Fetch-Site (CSRF)', {
+        path: pathname,
+        method: request.method,
+        secFetchSite,
+      });
+      return NextResponse.json(
+        { success: false, message: 'Origen de petición no autorizado (protección CSRF activa).' },
+        { status: 403 }
+      );
+    }
+
+    // 2.2 Validar cabecera Origin (o Referer si Origin no viene) exactamente contra Host
+    //     Cubre incluso ataques same-site desde otro subdominio de *.plai.mx.
+    const sourceUrl = origin || referer;
+    if (sourceUrl && host) {
       try {
-        const originHost = new URL(origin).host;
-        if (originHost !== host) {
+        const sourceHost = new URL(sourceUrl).host;
+        if (sourceHost !== host) {
           logger.warn('Intento de mutación con origen cruzado no autorizado (posible CSRF)', {
             path: pathname,
-            origin,
+            method: request.method,
+            origin: sourceUrl,
             host,
           });
           return NextResponse.json(
@@ -130,6 +154,39 @@ export async function proxy(request: NextRequest) {
       }
     }
 
+    // 2.3 Exigir Content-Type estricto en POST/PUT/PATCH para neutralizar formularios HTML
+    //     con enctype="text/plain" o application/x-www-form-urlencoded desde otro subdominio.
+    if (BODY_METHODS.has(request.method)) {
+      const contentType = (request.headers.get('content-type') || '').toLowerCase();
+      if (pathname === '/api/media') {
+        if (!contentType.startsWith('multipart/form-data')) {
+          return NextResponse.json(
+            {
+              success: false,
+              message: 'Content-Type inválido. Usa multipart/form-data para subir archivos.',
+            },
+            { status: 415 }
+          );
+        }
+      } else if (!contentType.startsWith('application/json')) {
+        return NextResponse.json(
+          {
+            success: false,
+            message: 'Content-Type inválido. Las mutaciones API requieren application/json.',
+          },
+          { status: 415 }
+        );
+      }
+    }
+  }
+
+  // 2.4 Rate limiting en formularios públicos de creación
+  if (
+    request.method === 'POST' &&
+    (pathname === '/api/reservas' ||
+      pathname === '/api/solicitudes-espacios' ||
+      pathname === '/api/cursos')
+  ) {
     const rate = checkRateLimit(`mutations:${ip}`, RATE_LIMIT_MUTATION);
     if (!rate.success) {
       logger.warn('Rate limit excedido en formulario público', {
@@ -171,14 +228,14 @@ export async function proxy(request: NextRequest) {
   if (isAdminRoute || isUsuarioRoute || isLoginRoute) {
     const token = await getToken({ req: request, secret: env.nextAuthSecret });
 
-    // 2. Acceso a rutas protegidas sin sesión válida
+    // 3. Acceso a rutas protegidas sin sesión válida
     if (!token && (isAdminRoute || isUsuarioRoute)) {
       const loginUrl = new URL('/login', request.url);
       loginUrl.searchParams.set('callbackUrl', pathname);
       return NextResponse.redirect(loginUrl);
     }
 
-    // 3. Control de acceso basado en roles (RBAC)
+    // 4. Control de acceso basado en roles (RBAC)
     if (token && isAdminRoute) {
       const role = token.role;
       if (role !== 'admin' && role !== 'colaborador') {
@@ -189,7 +246,7 @@ export async function proxy(request: NextRequest) {
       }
     }
 
-    // 4. Redirección automática si el usuario ya está autenticado y visita /login
+    // 5. Redirección automática si el usuario ya está autenticado y visita /login
     if (isLoginRoute && token) {
       const destination =
         token.role === 'admin' || token.role === 'colaborador' ? '/admin' : '/usuario';
@@ -197,7 +254,7 @@ export async function proxy(request: NextRequest) {
     }
   }
 
-  // 5. CSP dinámica con nonce único por petición (Next.js 16 inyecta automáticamente el nonce en SSR)
+  // 6. CSP dinámica con nonce único por petición (Next.js 16 inyecta automáticamente el nonce en SSR)
   const nonce = Buffer.from(crypto.randomUUID()).toString('base64');
   const cspHeader = buildCspHeader(nonce);
 
@@ -225,9 +282,6 @@ export const config = {
         { type: 'header', key: 'purpose', value: 'prefetch' },
       ],
     },
-    '/api/auth/:path*',
-    '/api/reservas',
-    '/api/solicitudes-espacios',
-    '/api/cursos',
+    '/api/:path*',
   ],
 };

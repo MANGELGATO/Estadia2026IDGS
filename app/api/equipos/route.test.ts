@@ -1,0 +1,185 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { NextRequest } from 'next/server';
+import { GET, POST, DELETE } from './route';
+import * as nextAuth from 'next-auth';
+
+interface MockEquipo {
+  id: string;
+  categoria_id: string;
+  nombre: string;
+  marca: string;
+  modelo: string;
+  numero_serie: string;
+  codigo_plai: string;
+  estado: string;
+  ubicacion: string;
+  especificaciones: string[];
+  accesorios: string[];
+  responsable: string;
+  observaciones: string;
+}
+
+const state = {
+  equipos: [] as MockEquipo[],
+  bitacora_uso: [] as { id: string; equipo_id: string; estado_prestamo: string }[],
+  reservaciones: [] as { id: string; equipo_id: string; estado: string }[],
+  incidencias: [] as { id: string; equipo_id: string; estado: string }[],
+};
+
+vi.mock('../../../lib/directus', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../lib/directus')>();
+  return {
+    ...actual,
+    directus: {
+      getItemById: vi.fn(async (collection: string, id: string) => {
+        if (collection === 'equipos') return state.equipos.find((e) => e.id === id) ?? null;
+        return null;
+      }),
+      getItems: vi.fn(async (collection: string, params?: Record<string, string | number>) => {
+        if (collection === 'equipos') return [...state.equipos];
+        if (collection === 'bitacora_uso') {
+          return state.bitacora_uso.filter((b) => {
+            if (params?.['filter[equipo_id][_eq]'] && b.equipo_id !== params['filter[equipo_id][_eq]']) return false;
+            if (params?.['filter[estado_prestamo][_eq]'] && b.estado_prestamo !== params['filter[estado_prestamo][_eq]']) return false;
+            return true;
+          });
+        }
+        if (collection === 'reservaciones') {
+          return state.reservaciones.filter(
+            (r) => !params?.['filter[equipo_id][_eq]'] || r.equipo_id === params['filter[equipo_id][_eq]']
+          );
+        }
+        if (collection === 'incidencias') {
+          return state.incidencias.filter(
+            (i) => !params?.['filter[equipo_id][_eq]'] || i.equipo_id === params['filter[equipo_id][_eq]']
+          );
+        }
+        return [];
+      }),
+      upsertItem: vi.fn(async (_col: string, id: string, data: Record<string, unknown>) => {
+        const existing = state.equipos.find((e) => e.id === id);
+        if (existing) {
+          Object.assign(existing, data);
+          return existing;
+        }
+        state.equipos.push(data as unknown as MockEquipo);
+        return data;
+      }),
+      updateItem: vi.fn(async (_col: string, id: string, patch: Record<string, unknown>) => {
+        const eq = state.equipos.find((e) => e.id === id);
+        if (!eq) throw new Error('Not found');
+        Object.assign(eq, patch);
+        return eq;
+      }),
+      deleteItem: vi.fn(async (_col: string, id: string) => {
+        state.equipos = state.equipos.filter((e) => e.id !== id);
+      }),
+    },
+  };
+});
+
+vi.mock('next-auth', () => ({
+  getServerSession: vi.fn(),
+}));
+
+describe('/api/equipos — Protección de estado en edición/baja y vista pública reducida', () => {
+  const getServerSessionMock = vi.mocked(nextAuth.getServerSession);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getServerSessionMock.mockResolvedValue({
+      user: { id: 'kc-admin-1', name: 'Admin PLAi', email: 'admin@plai.mx', role: 'admin' },
+    });
+
+    state.equipos = [
+      {
+        id: 'eq-1',
+        categoria_id: 'realidad-virtual',
+        nombre: 'Meta Quest 3 #1',
+        marca: 'Meta',
+        modelo: 'Quest 3',
+        numero_serie: 'SN-CONFIDENCIAL-999',
+        codigo_plai: 'PLAI-01',
+        estado: 'En uso',
+        ubicacion: 'Laboratorio VR',
+        especificaciones: ['512 GB'],
+        accesorios: ['2 Controles'],
+        responsable: 'Coordinación Interna',
+        observaciones: 'Nota interna de inventario',
+      },
+    ];
+    state.bitacora_uso = [{ id: 'bit-1', equipo_id: 'eq-1', estado_prestamo: 'Activo' }];
+    state.reservaciones = [];
+    state.incidencias = [];
+  });
+
+  it('impide con 409 sobrescribir un equipo "En uso" a "Disponible" desde el formulario de inventario', async () => {
+    const res = await POST(
+      new NextRequest('http://localhost:3000/api/equipos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'eq-1',
+          name: 'Meta Quest 3 #1 Renombrado',
+          category: 'Realidad Virtual',
+          brand: 'Meta',
+          model: 'Quest 3',
+          inventoryNumber: 'PLAI-01',
+          status: 'Disponible',
+          location: 'Laboratorio VR',
+        }),
+      })
+    );
+    expect(res.status).toBe(409);
+    expect(state.equipos[0].estado).toBe('En uso');
+
+    // Editar metadatos conservando status: 'En uso' sí debe permitirse
+    const renameOk = await POST(
+      new NextRequest('http://localhost:3000/api/equipos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'eq-1',
+          name: 'Meta Quest 3 #1 Renombrado',
+          category: 'Realidad Virtual',
+          brand: 'Meta',
+          model: 'Quest 3',
+          inventoryNumber: 'PLAI-01',
+          status: 'En uso',
+          location: 'Laboratorio VR',
+        }),
+      })
+    );
+    expect(renameOk.status).toBe(201);
+    expect(state.equipos[0].nombre).toBe('Meta Quest 3 #1 Renombrado');
+    expect(state.equipos[0].estado).toBe('En uso');
+  });
+
+  it('rechaza con 409 borrar un equipo prestado o con reservación aprobada', async () => {
+    const delLoaned = await DELETE(
+      new NextRequest('http://localhost:3000/api/equipos?id=eq-1', { method: 'DELETE' })
+    );
+    expect(delLoaned.status).toBe(409);
+    expect(state.equipos).toHaveLength(1);
+
+    // También bloquea si está Reservado
+    state.equipos[0].estado = 'Reservado';
+    state.bitacora_uso = [];
+    state.reservaciones = [{ id: 'res-1', equipo_id: 'eq-1', estado: 'Aprobada' }];
+    const delReserved = await DELETE(
+      new NextRequest('http://localhost:3000/api/equipos?id=eq-1', { method: 'DELETE' })
+    );
+    expect(delReserved.status).toBe(409);
+    expect(state.equipos).toHaveLength(1);
+  });
+
+  it('oculta serialNumber, observations y responsible en GET /api/equipos para visitantes sin sesión', async () => {
+    getServerSessionMock.mockResolvedValueOnce(null);
+    const res = await GET();
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.data[0].serialNumber).toBeUndefined();
+    expect(json.data[0].observations).toBeUndefined();
+    expect(json.data[0].responsible).toBeUndefined();
+  });
+});

@@ -4,8 +4,11 @@ import {
   insertIncidenciaInDB,
   updateIncidenciaStatusInDB,
   getEquipoByCodigoPLAi,
+  EntityNotFoundError,
+  EquipoStateConflictError,
   IncidenciaItem,
 } from '../../../lib/db';
+import { DirectusError } from '../../../lib/directus';
 import { requireSession } from '../../../lib/authGuard';
 import { logger } from '../../../lib/logger';
 import { generateEntityId, generateFolio } from '../../../lib/folio';
@@ -99,6 +102,24 @@ export async function POST(req: NextRequest) {
       { status: 201 }
     );
   } catch (error) {
+    if (error instanceof EntityNotFoundError) {
+      return NextResponse.json(
+        { success: false, message: error.message },
+        { status: 404 }
+      );
+    }
+    if (error instanceof EquipoStateConflictError) {
+      return NextResponse.json(
+        { success: false, message: error.message },
+        { status: 409 }
+      );
+    }
+    if (error instanceof DirectusError && error.status === 503) {
+      return NextResponse.json(
+        { success: false, message: 'El servicio de datos no está disponible temporalmente.' },
+        { status: 503 }
+      );
+    }
     logger.error('Error al registrar incidencia', { path: '/api/mantenimiento' }, error);
     return NextResponse.json(
       { success: false, message: 'Error interno al registrar la incidencia' },
@@ -127,7 +148,13 @@ export async function PUT(req: NextRequest) {
     }
 
     const { id, estado, accionesRealizadas } = parsed.data;
-    await updateIncidenciaStatusInDB(id, estado, accionesRealizadas);
+    const updated = await updateIncidenciaStatusInDB(id, estado, accionesRealizadas);
+    if (!updated) {
+      return NextResponse.json(
+        { success: false, message: `No se encontró la incidencia con ID "${id}".` },
+        { status: 404 }
+      );
+    }
     logger.info('Estado de incidencia actualizado', { id, estado, actor: auth.user.email });
 
     return NextResponse.json({
@@ -135,6 +162,18 @@ export async function PUT(req: NextRequest) {
       message: `Incidencia actualizada a estado: ${estado}`,
     });
   } catch (error) {
+    if (error instanceof EquipoStateConflictError) {
+      return NextResponse.json(
+        { success: false, message: error.message },
+        { status: 409 }
+      );
+    }
+    if (error instanceof DirectusError && error.status === 503) {
+      return NextResponse.json(
+        { success: false, message: 'El servicio de datos no está disponible temporalmente.' },
+        { status: 503 }
+      );
+    }
     logger.error('Error al actualizar incidencia', { path: '/api/mantenimiento' }, error);
     return NextResponse.json(
       { success: false, message: 'Error interno al actualizar estado de la incidencia' },

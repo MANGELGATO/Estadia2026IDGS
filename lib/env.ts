@@ -69,7 +69,9 @@ export const env = {
     return Number.isNaN(p) ? 3000 : p;
   },
   get siteUrl(): string {
-    return process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000';
+    // Prioriza NEXTAUTH_URL (variable de runtime en Docker Swarm) porque Next.js congela
+    // las variables NEXT_PUBLIC_* en tiempo de build (Dockerfile) si no se pasan como ARG.
+    return process.env.NEXTAUTH_URL || process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000';
   },
 
   // --- Directus CMS (sin default a producción para evitar escrituras accidentales) ---

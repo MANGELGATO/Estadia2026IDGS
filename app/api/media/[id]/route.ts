@@ -47,6 +47,7 @@ export async function GET(
         Authorization: `Bearer ${env.directusToken}`,
       },
       cache: 'no-store',
+      signal: AbortSignal.timeout(10_000),
     });
 
     if (upstream.status === 404 || upstream.status === 403) {
@@ -85,6 +86,13 @@ export async function GET(
       },
     });
   } catch (error) {
+    if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+      logger.error('Timeout al servir imagen desde Directus', { path: `/api/media/${id}`, status: 503 });
+      return NextResponse.json(
+        { success: false, message: 'Directus no respondió a tiempo.' },
+        { status: 503 }
+      );
+    }
     logger.error('Error inesperado al servir imagen desde Directus', { path: `/api/media/${id}` }, error);
     return NextResponse.json(
       { success: false, message: 'Error interno al servir la imagen.' },

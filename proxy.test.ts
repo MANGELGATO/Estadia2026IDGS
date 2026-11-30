@@ -131,7 +131,10 @@ describe('Proxy Security and RBAC (Next.js 16)', () => {
       for (let i = 0; i < RATE_LIMIT_MUTATION.limit; i++) {
         const req = new NextRequest('http://localhost:3000/api/reservas', {
           method: 'POST',
-          headers: { 'x-forwarded-for': '192.168.1.200' },
+          headers: {
+            'x-forwarded-for': '192.168.1.200',
+            'content-type': 'application/json',
+          },
         });
         const res = await proxy(req);
         expect(res.status).not.toBe(429);
@@ -139,7 +142,10 @@ describe('Proxy Security and RBAC (Next.js 16)', () => {
 
       const blockedReq = new NextRequest('http://localhost:3000/api/cursos', {
         method: 'POST',
-        headers: { 'x-forwarded-for': '192.168.1.200' },
+        headers: {
+          'x-forwarded-for': '192.168.1.200',
+          'content-type': 'application/json',
+        },
       });
       const blockedRes = await proxy(blockedReq);
 
@@ -147,16 +153,82 @@ describe('Proxy Security and RBAC (Next.js 16)', () => {
       expect(blockedRes.headers.get('X-RateLimit-Limit')).toBe(String(RATE_LIMIT_MUTATION.limit));
     });
 
-    it('rechaza POST /api/cursos con origen cruzado (protección CSRF)', async () => {
-      const req = new NextRequest('https://recursos.plai.mx/api/cursos', {
-        method: 'POST',
-        headers: {
-          host: 'recursos.plai.mx',
-          origin: 'https://atacante.evil',
-        },
-      });
-      const res = await proxy(req);
-      expect(res.status).toBe(403);
+    it('rechaza mutaciones de admin y públicas con Origin de otro subdominio (*.plai.mx) o Content-Type text/plain', async () => {
+      // 1. Subdominio distinto (*.plai.mx) intentando POST /api/equipos -> 403
+      const crossSubdomainPost = await proxy(
+        new NextRequest('https://recursos.plai.mx/api/equipos', {
+          method: 'POST',
+          headers: {
+            host: 'recursos.plai.mx',
+            origin: 'https://otra-app.plai.mx',
+            'content-type': 'application/json',
+          },
+        })
+      );
+      expect(crossSubdomainPost.status).toBe(403);
+
+      // 2. Subdominio distinto intentando DELETE /api/equipos -> 403
+      const crossSubdomainDelete = await proxy(
+        new NextRequest('https://recursos.plai.mx/api/equipos?id=eq-1', {
+          method: 'DELETE',
+          headers: {
+            host: 'recursos.plai.mx',
+            origin: 'https://otra-app.plai.mx',
+          },
+        })
+      );
+      expect(crossSubdomainDelete.status).toBe(403);
+
+      // 3. Formulario HTML con enctype="text/plain" hacia POST /api/usuarios -> 415
+      const textPlainCsrf = await proxy(
+        new NextRequest('https://recursos.plai.mx/api/usuarios', {
+          method: 'POST',
+          headers: {
+            host: 'recursos.plai.mx',
+            origin: 'https://recursos.plai.mx',
+            'content-type': 'text/plain;charset=UTF-8',
+          },
+        })
+      );
+      expect(textPlainCsrf.status).toBe(415);
+
+      // 4. POST /api/media permite multipart/form-data del mismo origen y rechaza text/plain (415)
+      const mediaValid = await proxy(
+        new NextRequest('https://recursos.plai.mx/api/media', {
+          method: 'POST',
+          headers: {
+            host: 'recursos.plai.mx',
+            origin: 'https://recursos.plai.mx',
+            'content-type': 'multipart/form-data; boundary=----plai',
+          },
+        })
+      );
+      expect(mediaValid.status).toBe(200);
+
+      const mediaInvalidCt = await proxy(
+        new NextRequest('https://recursos.plai.mx/api/media', {
+          method: 'POST',
+          headers: {
+            host: 'recursos.plai.mx',
+            origin: 'https://recursos.plai.mx',
+            'content-type': 'text/plain',
+          },
+        })
+      );
+      expect(mediaInvalidCt.status).toBe(415);
+
+      // 5. POST /api/cursos con origen cruzado -> 403
+      const cursosCrossOrigin = await proxy(
+        new NextRequest('https://recursos.plai.mx/api/cursos', {
+          method: 'POST',
+          headers: {
+            host: 'recursos.plai.mx',
+            origin: 'https://atacante.evil',
+            'content-type': 'application/json',
+          },
+        })
+      );
+      expect(cursosCrossOrigin.status).toBe(403);
     });
 
     it('no aplica limitación de mutaciones a peticiones GET hacia /api/reservas', async () => {

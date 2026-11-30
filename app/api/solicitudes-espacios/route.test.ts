@@ -46,7 +46,7 @@ describe('POST /api/solicitudes-espacios — Validación de horario y tipo expl�
   it('rechaza con 400 horas de inicio a las 20:00 o posteriores (evita duración cero o negativa)', async () => {
     const validDate = addDaysToYmd(getMexicoTodayYmd(), 2);
 
-    for (const invalidHour of ['20:00', '21:30', '07:30']) {
+    for (const invalidHour of ['19:45', '20:00', '21:30', '07:30']) {
       const res = await POST(
         new NextRequest('http://localhost:3000/api/solicitudes-espacios', {
           method: 'POST',

@@ -119,6 +119,31 @@ export async function hasActiveBitacoraLoanInDB(equipoId: string): Promise<boole
 }
 
 /**
+ * Comprueba si un equipo tiene alguna reservación vigente (`Aprobada` o `En uso`).
+ */
+export async function hasActiveReservacionForEquipoInDB(equipoId: string): Promise<boolean> {
+  const reservas = await directus.getItems<ReservacionRow>('reservaciones', {
+    'filter[equipo_id][_eq]': equipoId,
+  });
+  return reservas.some((r) => r.estado === 'Aprobada' || r.estado === 'En uso');
+}
+
+/**
+ * Comprueba si un equipo tiene incidencias de mantenimiento aún abiertas (`estado !== 'Resuelta'`).
+ */
+export async function hasOpenIncidenciasForEquipoInDB(
+  equipoId: string,
+  excludeIncidenciaId?: string
+): Promise<boolean> {
+  const incidencias = await directus.getItems<IncidenciaRow>('incidencias', {
+    'filter[equipo_id][_eq]': equipoId,
+  });
+  return incidencias.some(
+    (inc) => inc.estado !== 'Resuelta' && (!excludeIncidenciaId || inc.id !== excludeIncidenciaId)
+  );
+}
+
+/**
  * Punto único y centralizado para transicionar el estado operativo de un equipo en Directus.
  * Lee el estado actual en servidor y solo permite transiciones válidas:
  * - Disponible -> Reservado (al aprobar)
@@ -250,10 +275,64 @@ export async function getEquiposFromDB(): Promise<DeviceItem[]> {
   return rows.map(mapRowToDeviceItem);
 }
 
-export async function insertEquipoInDB(item: DeviceItem): Promise<boolean> {
+const MANUAL_INVENTORY_STATUSES = new Set<DeviceItem['status']>([
+  'Disponible',
+  'En mantenimiento',
+  'Fuera de servicio',
+  'No disponible',
+]);
+
+export async function insertEquipoInDB(item: DeviceItem): Promise<DeviceItem> {
   const categoriaId = CATEGORY_TO_ID_MAP[item.category] || 'realidad-virtual';
   const previous = await directus.getItemById<EquipoRow>('equipos', item.id);
   const nextImageUrl = item.imageUrl || null;
+
+  let resolvedStatus: DeviceItem['status'] = item.status;
+
+  if (!previous) {
+    // Al dar de alta un equipo nuevo, los estados operativos 'En uso' y 'Reservado'
+    // solo pueden asignarse mediante Reservaciones/Bitácora.
+    if (!MANUAL_INVENTORY_STATUSES.has(item.status)) {
+      throw new EquipoStateConflictError(
+        `No se puede registrar un equipo nuevo directamente en estado "${item.status}". Usa "Disponible", "En mantenimiento", "Fuera de servicio" o "No disponible".`
+      );
+    }
+  } else if (item.status !== previous.estado) {
+    // Edición de equipo existente con cambio de estado: pasar por la máquina de estados
+    if (previous.estado === 'En uso' || previous.estado === 'Reservado') {
+      throw new EquipoStateConflictError(
+        `El equipo ${previous.codigo_plai} se encuentra actualmente "${previous.estado}" y su estado solo puede cambiarse desde Reservaciones o Bitácora.`
+      );
+    }
+
+    if (!MANUAL_INVENTORY_STATUSES.has(item.status)) {
+      throw new EquipoStateConflictError(
+        `No se puede cambiar manualmente el estado del equipo ${previous.codigo_plai} a "${item.status}". Ese estado se gestiona desde Reservaciones y Bitácora.`
+      );
+    }
+
+    if (
+      (await hasActiveBitacoraLoanInDB(item.id)) ||
+      (await hasActiveReservacionForEquipoInDB(item.id))
+    ) {
+      throw new EquipoStateConflictError(
+        `El equipo ${previous.codigo_plai} tiene una reservación aprobada o un préstamo activo y su estado no puede editarse manualmente.`
+      );
+    }
+
+    if (item.status === 'Disponible' && (await hasOpenIncidenciasForEquipoInDB(item.id))) {
+      throw new EquipoStateConflictError(
+        `El equipo ${previous.codigo_plai} tiene incidencias de mantenimiento abiertas; resuélvelas en Mantenimiento antes de marcarlo como "Disponible".`
+      );
+    }
+
+    await transitionEquipoStatusInDB(item.id, item.status, {
+      contextLabel: 'edición de inventario',
+    });
+    resolvedStatus = item.status;
+  } else {
+    resolvedStatus = previous.estado;
+  }
 
   await directus.upsertItem<EquipoRow>('equipos', item.id, {
     id: item.id,
@@ -264,7 +343,7 @@ export async function insertEquipoInDB(item: DeviceItem): Promise<boolean> {
     almacenamiento: item.storage || 'N/A',
     numero_serie: item.serialNumber,
     codigo_plai: item.inventoryNumber,
-    estado: item.status,
+    estado: resolvedStatus,
     ubicacion: item.location,
     especificaciones: item.specs,
     accesorios: item.accessories,
@@ -278,13 +357,28 @@ export async function insertEquipoInDB(item: DeviceItem): Promise<boolean> {
     await cleanupOrphanMediaIfUnused(previous.imagen_url);
   }
 
-  return true;
+  return { ...item, status: resolvedStatus };
 }
 
 export async function deleteEquipoInDB(id: string): Promise<boolean> {
   const existing = await directus.getItemById<EquipoRow>('equipos', id);
+  if (!existing) {
+    return false;
+  }
+
+  if (
+    existing.estado === 'En uso' ||
+    existing.estado === 'Reservado' ||
+    (await hasActiveBitacoraLoanInDB(id)) ||
+    (await hasActiveReservacionForEquipoInDB(id))
+  ) {
+    throw new EquipoStateConflictError(
+      `No se puede eliminar el equipo ${existing.codigo_plai} porque se encuentra "${existing.estado}" o tiene un préstamo/reservación vigente.`
+    );
+  }
+
   await directus.deleteItem('equipos', id);
-  if (existing?.imagen_url) {
+  if (existing.imagen_url) {
     await cleanupOrphanMediaIfUnused(existing.imagen_url);
   }
   return true;
@@ -1037,6 +1131,32 @@ export async function getIncidenciasFromDB(): Promise<IncidenciaItem[]> {
 }
 
 export async function insertIncidenciaInDB(incidencia: IncidenciaItem): Promise<boolean> {
+  let shouldMoveToMaintenance = false;
+
+  if (incidencia.equipoId) {
+    const currentEq = await directus.getItemById<EquipoRow>('equipos', incidencia.equipoId);
+    if (!currentEq) {
+      throw new EntityNotFoundError(
+        `No se encontró el equipo "${incidencia.codigoPlai || incidencia.equipoId}" en el inventario.`
+      );
+    }
+
+    if (incidencia.estado !== 'Resuelta') {
+      // Solo transicionar a "En mantenimiento" si el equipo está libre (Disponible / Fuera de servicio)
+      // y sin préstamo ni reservación vigente. Si ya está "En uso" o "Reservado", se registra el
+      // reporte sin corromper ni interrumpir el préstamo/reserva en curso.
+      const hasLoan = await hasActiveBitacoraLoanInDB(incidencia.equipoId);
+      const hasReserva = await hasActiveReservacionForEquipoInDB(incidencia.equipoId);
+      if (
+        !hasLoan &&
+        !hasReserva &&
+        (currentEq.estado === 'Disponible' || currentEq.estado === 'Fuera de servicio')
+      ) {
+        shouldMoveToMaintenance = true;
+      }
+    }
+  }
+
   await directus.createItem<IncidenciaRow>('incidencias', {
     id: incidencia.id,
     folio: incidencia.folio,
@@ -1054,9 +1174,10 @@ export async function insertIncidenciaInDB(incidencia: IncidenciaItem): Promise<
     acciones_realizadas: incidencia.accionesRealizadas || null,
   });
 
-  if (incidencia.equipoId) {
-    await directus.updateItem<EquipoRow>('equipos', incidencia.equipoId, {
-      estado: 'En mantenimiento',
+  if (shouldMoveToMaintenance && incidencia.equipoId) {
+    await transitionEquipoStatusInDB(incidencia.equipoId, 'En mantenimiento', {
+      allowFrom: ['Disponible', 'Fuera de servicio'],
+      contextLabel: 'registrar incidencia de mantenimiento',
     });
   }
 
@@ -1068,20 +1189,65 @@ export async function updateIncidenciaStatusInDB(
   estado: IncidenciaItem['estado'],
   accionesRealizadas?: string
 ): Promise<boolean> {
-  const fechaResolucion = estado === 'Resuelta' ? new Date().toISOString() : undefined;
+  const existing = await directus.getItemById<IncidenciaRow>('incidencias', id);
+  if (!existing) {
+    return false;
+  }
 
-  const payload: Partial<IncidenciaRow> = { estado };
-  if (fechaResolucion) payload.fecha_resolucion = fechaResolucion;
+  const equipoId = existing.equipo_id;
+  const currentEq = equipoId ? await directus.getItemById<EquipoRow>('equipos', equipoId) : null;
+
+  // Si se reabre una incidencia ya resuelta (o se mueve a un estado abierto), impedir
+  // corromper un equipo que actualmente está prestado ("En uso") o "Reservado".
+  if (estado !== 'Resuelta' && equipoId && currentEq) {
+    const isReopening = existing.estado === 'Resuelta';
+    const hasLoan = await hasActiveBitacoraLoanInDB(equipoId);
+    const hasReserva = await hasActiveReservacionForEquipoInDB(equipoId);
+
+    if (
+      isReopening &&
+      (currentEq.estado === 'En uso' || currentEq.estado === 'Reservado' || hasLoan || hasReserva)
+    ) {
+      throw new EquipoStateConflictError(
+        `No se puede reabrir la incidencia porque el equipo ${currentEq.codigo_plai} se encuentra actualmente "${currentEq.estado}" o tiene un préstamo/reservación activa.`
+      );
+    }
+
+    if (
+      !hasLoan &&
+      !hasReserva &&
+      (currentEq.estado === 'Disponible' || currentEq.estado === 'Fuera de servicio')
+    ) {
+      await transitionEquipoStatusInDB(equipoId, 'En mantenimiento', {
+        allowFrom: ['Disponible', 'Fuera de servicio'],
+        contextLabel: 'actualizar incidencia de mantenimiento',
+      });
+    }
+  }
+
+  const payload: Partial<IncidenciaRow> = {
+    estado,
+    fecha_resolucion: estado === 'Resuelta' ? new Date().toISOString() : null,
+  };
   if (accionesRealizadas !== undefined) payload.acciones_realizadas = accionesRealizadas;
 
-  const updated = await directus.updateItem<IncidenciaRow>('incidencias', id, payload);
+  await directus.updateItem<IncidenciaRow>('incidencias', id, payload);
 
-  if (updated?.equipo_id) {
-    const nuevoEstado: DeviceItem['status'] =
-      estado === 'Resuelta' ? 'Disponible' : 'En mantenimiento';
-    await directus.updateItem<EquipoRow>('equipos', updated.equipo_id, {
-      estado: nuevoEstado,
-    });
+  // Al resolver la incidencia, liberar el equipo a "Disponible" ÚNICAMENTE si:
+  // 1. Está actualmente en "En mantenimiento" (nunca sobrescribir "En uso" ni "Reservado"),
+  // 2. No quedan otras incidencias abiertas para el mismo equipo, y
+  // 3. No existe ningún préstamo activo ni reservación vigente sobre ese equipo.
+  if (estado === 'Resuelta' && equipoId && currentEq && currentEq.estado === 'En mantenimiento') {
+    const otherOpen = await hasOpenIncidenciasForEquipoInDB(equipoId, id);
+    const hasLoan = await hasActiveBitacoraLoanInDB(equipoId);
+    const hasReserva = await hasActiveReservacionForEquipoInDB(equipoId);
+
+    if (!otherOpen && !hasLoan && !hasReserva) {
+      await transitionEquipoStatusInDB(equipoId, 'Disponible', {
+        allowFrom: ['En mantenimiento'],
+        contextLabel: 'resolver incidencia de mantenimiento',
+      });
+    }
   }
 
   return true;
@@ -1316,6 +1482,34 @@ export async function getCursosFromDB(): Promise<CursoAgendaItem[]> {
   }));
 }
 
+function parseCourseTimeRange(rawHora?: string): { horaInicio: string; horaFin: string } {
+  const matches = (rawHora || '').match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/g);
+  if (matches && matches.length >= 2) {
+    const [startRaw, endRaw] = matches;
+    const padTime = (t: string) => {
+      const [h, m] = t.split(':');
+      return `${h.padStart(2, '0')}:${m}`;
+    };
+    const start = padTime(startRaw);
+    const end = padTime(endRaw);
+    if (end > start) {
+      return { horaInicio: start, horaFin: end };
+    }
+  }
+  if (matches && matches.length === 1) {
+    const [hStr, mStr] = matches[0].split(':');
+    const h = Number(hStr);
+    const m = Number(mStr);
+    const start = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+    const endTotal = Math.min(h * 60 + m + 120, 20 * 60);
+    const end = `${String(Math.floor(endTotal / 60)).padStart(2, '0')}:${String(endTotal % 60).padStart(2, '0')}`;
+    if (end > start) {
+      return { horaInicio: start, horaFin: end };
+    }
+  }
+  return { horaInicio: '10:00', horaFin: '12:00' };
+}
+
 export async function insertCursoInDB(curso: CursoAgendaItem): Promise<CursoAgendaItem> {
   await directus.createItem<CursoRow>('cursos_agenda', {
     id: curso.id,
@@ -1334,6 +1528,8 @@ export async function insertCursoInDB(curso: CursoAgendaItem): Promise<CursoAgen
     institucion: curso.institucion || null,
   });
 
+  const { horaInicio, horaFin } = parseCourseTimeRange(curso.hora);
+
   await insertReservacionInDB({
     id: generateEntityId('res'),
     folio: curso.id,
@@ -1347,8 +1543,8 @@ export async function insertCursoInDB(curso: CursoAgendaItem): Promise<CursoAgen
     usuarioEmail: curso.solicitanteEmail || '',
     usuarioInstitucion: curso.institucion || curso.tipo,
     fechaUso: curso.fecha,
-    horaInicio: '10:00',
-    horaFin: '12:00',
+    horaInicio,
+    horaFin,
     actividad: `[CURSO / VISITA] ${curso.titulo} (${curso.asistentes} asistentes) — ${curso.descripcion}`,
     estado: 'Pendiente',
     observacionesAdmin: `Solicitud de curso/visita para ${curso.institucion || 'institución'} (${curso.asistentes} participantes).`,

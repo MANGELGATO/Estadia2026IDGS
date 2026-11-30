@@ -59,7 +59,8 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  const postLogoutRedirect = new URL('/login', env.siteUrl).toString();
+  // Usa env.nextAuthUrl (leída en runtime de servidor, nunca congelada en build como NEXT_PUBLIC_*)
+  const postLogoutRedirect = new URL('/login', env.nextAuthUrl).toString();
   let logoutUrl = postLogoutRedirect;
 
   try {

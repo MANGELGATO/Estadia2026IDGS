@@ -82,6 +82,7 @@ export async function POST(req: NextRequest) {
       },
       body: outboundForm,
       cache: 'no-store',
+      signal: AbortSignal.timeout(15_000),
     });
 
     const json = await directusRes.json().catch(() => null);
@@ -119,6 +120,13 @@ export async function POST(req: NextRequest) {
       { status: 201 }
     );
   } catch (error) {
+    if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+      logger.error('Timeout al subir imagen a Directus Files', { path: '/api/media', status: 503 });
+      return NextResponse.json(
+        { success: false, message: 'Directus no respondió a tiempo al subir la imagen.' },
+        { status: 503 }
+      );
+    }
     logger.error('Error inesperado al subir imagen a Directus Files', { path: '/api/media' }, error);
     return NextResponse.json(
       { success: false, message: 'Error interno al procesar la imagen.' },

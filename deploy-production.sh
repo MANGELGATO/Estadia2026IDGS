@@ -32,7 +32,8 @@ if [[ "${SWARM_STATE}" != "active" ]]; then
 fi
 
 echo "=== [2/7] Verificando que no queden placeholders sin reemplazar ==="
-if grep -q "AQUI_HACER_CAMBIOS_CORRESPONDIENTES" "${COMPOSE_FILE}"; then
+# Ignora líneas comentadas (# ...) para no abortar por el encabezado explicativo del compose
+if grep -v '^[[:space:]]*#' "${COMPOSE_FILE}" | grep -q "AQUI_HACER_CAMBIOS_CORRESPONDIENTES"; then
   echo "ERROR: ${COMPOSE_FILE} aún contiene valores de ejemplo (AQUI_HACER_CAMBIOS_CORRESPONDIENTES)."
   echo "Sustitúyelos por los dominios y nombres de red reales de PLAi antes de desplegar."
   exit 1

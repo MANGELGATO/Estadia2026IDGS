@@ -1,5 +1,6 @@
 import { env } from './env';
 import { logger } from './logger';
+import { DIRECTUS_TIMEOUT_MS } from './directus';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MEDIA_URL_REGEX =
@@ -58,6 +59,7 @@ export async function resolveMediaFolderId(): Promise<string> {
       Accept: 'application/json',
     },
     cache: 'no-store',
+    signal: AbortSignal.timeout(DIRECTUS_TIMEOUT_MS),
   });
 
   if (!res.ok) {
@@ -100,6 +102,7 @@ export async function deleteDirectusMediaFile(fileId: string): Promise<boolean> 
         Accept: 'application/json',
       },
       cache: 'no-store',
+      signal: AbortSignal.timeout(DIRECTUS_TIMEOUT_MS),
     });
 
     if (res.ok || res.status === 404) {

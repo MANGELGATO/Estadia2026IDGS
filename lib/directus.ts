@@ -1,6 +1,9 @@
 import { env } from './env';
 import { logger } from './logger';
 
+export const DIRECTUS_TIMEOUT_MS = 7_000;
+const DIRECTUS_PING_TIMEOUT_MS = 5_000;
+
 export interface DirectusResponse<T> {
   data: T;
   meta?: {
@@ -34,11 +37,17 @@ export function directusCollection(baseName: string): string {
   return `${prefix}${baseName}`;
 }
 
+function isTimeoutOrAbortError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return error.name === 'TimeoutError' || error.name === 'AbortError';
+}
+
 /**
  * Cliente REST estricto para la API oficial de Directus (admin.plai.mx).
+ * - Todas las peticiones llevan `AbortSignal.timeout(DIRECTUS_TIMEOUT_MS)` para evitar colgar
+ *   la aplicación hasta el timeout de 60 s de NGINX; ante timeout o caída lanza `DirectusError(503)`.
  * - Todas las lecturas usan `cache: 'no-store'` para evitar datos obsoletos tras escrituras.
  * - Todos los errores HTTP o de red se propagan mediante `DirectusError` (nunca se ocultan).
- * - No contiene URL de producción por defecto: exige `DIRECTUS_URL` y `DIRECTUS_TOKEN`.
  */
 class DirectusClient {
   private ensureConfigured(collection: string): string {
@@ -52,7 +61,7 @@ class DirectusClient {
     }
     if (!env.directusToken) {
       throw new DirectusError(
-        'DIRECTUS_TOKEN no está configurado (usar Docker secret /run/secrets/directus_token o DIRECTUS_TOKEN_FILE).',
+        'DIRECTUS_TOKEN no está configurado (usar Docker secret /run/secrets/plai_recursos_directus_token o DIRECTUS_TOKEN_FILE).',
         503,
         collection
       );
@@ -66,6 +75,36 @@ class DirectusClient {
       Accept: 'application/json',
       Authorization: `Bearer ${env.directusToken}`,
     };
+  }
+
+  private async fetchWithTimeout(
+    url: string,
+    init: RequestInit,
+    collection: string,
+    timeoutMs = DIRECTUS_TIMEOUT_MS
+  ): Promise<Response> {
+    try {
+      return await fetch(url, {
+        ...init,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (error) {
+      const timedOut = isTimeoutOrAbortError(error);
+      logger.error(
+        timedOut
+          ? `Timeout (${timeoutMs}ms) al comunicarse con Directus (${collection})`
+          : `Error de red al comunicarse con Directus (${collection})`,
+        { status: 503, collection },
+        error
+      );
+      throw new DirectusError(
+        timedOut
+          ? `Tiempo de espera agotado al consultar Directus (${collection}).`
+          : `No fue posible establecer conexión con Directus (${collection}).`,
+        503,
+        collection
+      );
+    }
   }
 
   private async parseErrorBody(response: Response): Promise<unknown> {
@@ -86,6 +125,7 @@ class DirectusClient {
       const response = await fetch(`${env.directusUrl}/server/ping`, {
         method: 'GET',
         cache: 'no-store',
+        signal: AbortSignal.timeout(DIRECTUS_PING_TIMEOUT_MS),
       });
       return response.ok;
     } catch {
@@ -108,11 +148,15 @@ class DirectusClient {
       url.searchParams.set(key, String(value));
     }
 
-    const response = await fetch(url.toString(), {
-      method: 'GET',
-      headers: this.headers,
-      cache: 'no-store',
-    });
+    const response = await this.fetchWithTimeout(
+      url.toString(),
+      {
+        method: 'GET',
+        headers: this.headers,
+        cache: 'no-store',
+      },
+      col
+    );
 
     if (!response.ok) {
       const details = await this.parseErrorBody(response);
@@ -150,12 +194,16 @@ class DirectusClient {
     const col = directusCollection(collection);
     const baseUrl = this.ensureConfigured(col);
 
-    const response = await fetch(`${baseUrl}/items/${encodeURIComponent(col)}`, {
-      method: 'POST',
-      headers: this.headers,
-      cache: 'no-store',
-      body: JSON.stringify(data),
-    });
+    const response = await this.fetchWithTimeout(
+      `${baseUrl}/items/${encodeURIComponent(col)}`,
+      {
+        method: 'POST',
+        headers: this.headers,
+        cache: 'no-store',
+        body: JSON.stringify(data),
+      },
+      col
+    );
 
     if (!response.ok) {
       const details = await this.parseErrorBody(response);
@@ -183,14 +231,15 @@ class DirectusClient {
     const col = directusCollection(collection);
     const baseUrl = this.ensureConfigured(col);
 
-    const response = await fetch(
+    const response = await this.fetchWithTimeout(
       `${baseUrl}/items/${encodeURIComponent(col)}/${encodeURIComponent(String(id))}`,
       {
         method: 'PATCH',
         headers: this.headers,
         cache: 'no-store',
         body: JSON.stringify(data),
-      }
+      },
+      col
     );
 
     if (!response.ok) {
@@ -232,13 +281,14 @@ class DirectusClient {
     const col = directusCollection(collection);
     const baseUrl = this.ensureConfigured(col);
 
-    const response = await fetch(
+    const response = await this.fetchWithTimeout(
       `${baseUrl}/items/${encodeURIComponent(col)}/${encodeURIComponent(String(id))}`,
       {
         method: 'DELETE',
         headers: this.headers,
         cache: 'no-store',
-      }
+      },
+      col
     );
 
     if (response.status === 404) {

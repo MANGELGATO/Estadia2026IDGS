@@ -136,4 +136,16 @@ describe('Directus REST Client (PLAi Standard v1.0)', () => {
       status: 403,
     });
   });
+
+  it('adjunta AbortSignal.timeout y traduce timeouts de Directus a DirectusError 503', async () => {
+    const timeoutErr = new Error('The operation was aborted due to timeout');
+    timeoutErr.name = 'TimeoutError';
+    global.fetch = vi.fn().mockRejectedValueOnce(timeoutErr);
+
+    await expect(directus.getItems('equipos')).rejects.toMatchObject({
+      name: 'DirectusError',
+      status: 503,
+    });
+    expect((global.fetch as ReturnType<typeof vi.fn>).mock.calls[0][1]).toHaveProperty('signal');
+  });
 });

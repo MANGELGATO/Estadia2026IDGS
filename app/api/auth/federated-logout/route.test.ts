@@ -12,7 +12,8 @@ describe('POST /api/auth/federated-logout (anti-Logout CSRF)', () => {
   beforeEach(() => {
     process.env = {
       ...originalEnv,
-      NEXT_PUBLIC_SITE_URL: 'https://recursos.test.local',
+      NEXTAUTH_URL: 'https://recursos.test.local',
+      NEXT_PUBLIC_SITE_URL: 'http://localhost:3000',
       KEYCLOAK_ISSUER: 'https://sso.test.local/realms/plai',
       KEYCLOAK_ID: 'plai-recursos',
     };
@@ -55,5 +56,10 @@ describe('POST /api/auth/federated-logout (anti-Logout CSRF)', () => {
     expect(json.success).toBe(true);
     expect(json.logoutUrl).toContain('https://sso.test.local/realms/plai/protocol/openid-connect/logout');
     expect(json.logoutUrl).toContain('id_token_hint=test-id-token-123');
+    // Debe usar NEXTAUTH_URL de runtime y nunca el localhost congelado de NEXT_PUBLIC_SITE_URL
+    expect(json.logoutUrl).toContain(
+      `post_logout_redirect_uri=${encodeURIComponent('https://recursos.test.local/login')}`
+    );
+    expect(json.logoutUrl).not.toContain('localhost');
   });
 });

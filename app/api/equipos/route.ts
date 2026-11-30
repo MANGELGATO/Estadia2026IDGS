@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
-import { getEquiposFromDB, insertEquipoInDB, deleteEquipoInDB } from '../../../lib/db';
+import {
+  getEquiposFromDB,
+  insertEquipoInDB,
+  deleteEquipoInDB,
+  EquipoStateConflictError,
+} from '../../../lib/db';
+import { DirectusError } from '../../../lib/directus';
 import { DeviceItem } from '../../../lib/mockData';
 import { requireSession, isStaffRole } from '../../../lib/authGuard';
 import { getAuthOptions } from '../../../lib/auth';
@@ -39,6 +45,12 @@ export async function GET() {
       total: payload.length,
     });
   } catch (error) {
+    if (error instanceof DirectusError && error.status === 503) {
+      return NextResponse.json(
+        { success: false, message: 'El servicio de inventario no está disponible temporalmente.' },
+        { status: 503 }
+      );
+    }
     logger.error('Error al obtener equipos en Directus', { path: '/api/equipos' }, error);
     return NextResponse.json(
       { success: false, message: 'Error interno al consultar equipos' },
@@ -88,16 +100,10 @@ export async function POST(req: NextRequest) {
     };
 
     const saved = await insertEquipoInDB(item);
-    if (!saved) {
-      return NextResponse.json(
-        { success: false, message: 'No se pudo guardar el equipo en Directus' },
-        { status: 500 }
-      );
-    }
 
     logger.info('Equipo registrado o actualizado en Directus', {
-      id: item.id,
-      codigo_plai: item.inventoryNumber,
+      id: saved.id,
+      codigo_plai: saved.inventoryNumber,
       actor: auth.user.email,
     });
 
@@ -105,11 +111,23 @@ export async function POST(req: NextRequest) {
       {
         success: true,
         message: 'Equipo guardado correctamente',
-        data: item,
+        data: saved,
       },
       { status: 201 }
     );
   } catch (error) {
+    if (error instanceof EquipoStateConflictError) {
+      return NextResponse.json(
+        { success: false, message: error.message },
+        { status: 409 }
+      );
+    }
+    if (error instanceof DirectusError && error.status === 503) {
+      return NextResponse.json(
+        { success: false, message: 'El servicio de inventario no está disponible temporalmente.' },
+        { status: 503 }
+      );
+    }
     logger.error('Error al guardar equipo en Directus', { path: '/api/equipos' }, error);
     return NextResponse.json(
       { success: false, message: 'Error al persistir equipo en Directus' },
@@ -149,6 +167,18 @@ export async function DELETE(req: NextRequest) {
       data: { id },
     });
   } catch (error) {
+    if (error instanceof EquipoStateConflictError) {
+      return NextResponse.json(
+        { success: false, message: error.message },
+        { status: 409 }
+      );
+    }
+    if (error instanceof DirectusError && error.status === 503) {
+      return NextResponse.json(
+        { success: false, message: 'El servicio de inventario no está disponible temporalmente.' },
+        { status: 503 }
+      );
+    }
     logger.error('Error al eliminar equipo', { path: '/api/equipos' }, error);
     return NextResponse.json(
       { success: false, message: 'Error interno al eliminar equipo' },

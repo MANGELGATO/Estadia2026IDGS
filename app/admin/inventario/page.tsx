@@ -517,18 +517,28 @@ export default function InventarioPage() {
                 <label className="mb-1 block text-xs font-bold text-navy">
                   Estado *
                 </label>
-                <select 
-                  name="status" 
-                  className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-800 focus:border-plai focus:outline-none" 
-                  defaultValue={editingItem?.status || 'Disponible'}
-                >
-                  <option value="Disponible">Disponible</option>
-                  <option value="En uso">En uso</option>
-                  <option value="Reservado">Reservado</option>
-                  <option value="En mantenimiento">En mantenimiento</option>
-                  <option value="Fuera de servicio">Fuera de servicio</option>
-                  <option value="No disponible">No disponible</option>
-                </select>
+                {editingItem && (editingItem.status === 'En uso' || editingItem.status === 'Reservado') ? (
+                  <>
+                    <input type="hidden" name="status" value={editingItem.status} />
+                    <input
+                      type="text"
+                      value={`${editingItem.status} (gestionado desde Reservaciones / Bitácora)`}
+                      readOnly
+                      className="w-full cursor-not-allowed rounded-lg border border-gray-200 bg-gray-100 px-3 py-2 text-sm text-gray-600"
+                    />
+                  </>
+                ) : (
+                  <select
+                    name="status"
+                    className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-800 focus:border-plai focus:outline-none"
+                    defaultValue={editingItem?.status || 'Disponible'}
+                  >
+                    <option value="Disponible">Disponible</option>
+                    <option value="En mantenimiento">En mantenimiento</option>
+                    <option value="Fuera de servicio">Fuera de servicio</option>
+                    <option value="No disponible">No disponible</option>
+                  </select>
+                )}
               </div>
               <div>
                 <label className="mb-1 block text-xs font-bold text-navy">
@@ -1124,15 +1134,22 @@ export default function InventarioPage() {
         title="¿Dar de baja equipo del inventario?"
         description={`El equipo "${deletingEquipment?.name}" (${deletingEquipment?.inventoryNumber}) será retirado del catálogo activo de PLAi.`}
         confirmText="Dar de baja"
-        onConfirm={() => {
+        onConfirm={async () => {
           if (deletingEquipment) {
-            // Eliminar de forma permanente en la base de datos MySQL (MAMP)
-            fetch(`/api/equipos?id=${encodeURIComponent(deletingEquipment.id)}`, {
-              method: 'DELETE',
-            }).catch(err => {
-              console.error('Error al eliminar en MySQL:', err);
-            });
-            setData(data.filter(d => d.id !== deletingEquipment.id));
+            try {
+              const res = await fetch(`/api/equipos?id=${encodeURIComponent(deletingEquipment.id)}`, {
+                method: 'DELETE',
+              });
+              const json = await res.json().catch(() => ({}));
+              if (!res.ok) {
+                alert(json.message || 'No fue posible eliminar el equipo.');
+                return;
+              }
+              setData(data.filter(d => d.id !== deletingEquipment.id));
+            } catch (err) {
+              console.error('Error al eliminar equipo:', err);
+              alert('Error de conexión al eliminar el equipo.');
+            }
           }
         }}
         onClose={() => setDeletingEquipment(null)}
