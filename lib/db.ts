@@ -101,9 +101,9 @@ const VALID_EQUIPO_TRANSITIONS: Record<DeviceItem['status'], DeviceItem['status'
   Disponible: ['Reservado', 'En uso', 'En mantenimiento', 'Fuera de servicio', 'No disponible'],
   Reservado: ['En uso', 'Disponible', 'En mantenimiento'],
   'En uso': ['Disponible', 'En mantenimiento'],
-  'En mantenimiento': ['Disponible', 'Fuera de servicio'],
-  'Fuera de servicio': ['En mantenimiento', 'Disponible'],
-  'No disponible': ['Disponible', 'En mantenimiento'],
+  'En mantenimiento': ['Disponible', 'Fuera de servicio', 'No disponible'],
+  'Fuera de servicio': ['En mantenimiento', 'Disponible', 'No disponible'],
+  'No disponible': ['Disponible', 'En mantenimiento', 'Fuera de servicio'],
 };
 
 /**
@@ -141,6 +141,20 @@ export async function hasOpenIncidenciasForEquipoInDB(
   return incidencias.some(
     (inc) => inc.estado !== 'Resuelta' && (!excludeIncidenciaId || inc.id !== excludeIncidenciaId)
   );
+}
+
+/**
+ * Determina el estado destino al liberar un equipo: si existen incidencias de mantenimiento
+ * abiertas (o se reportó una nueva en la devolución), pasa a "En mantenimiento" en lugar de "Disponible".
+ */
+async function resolveReleaseTargetStatus(
+  equipoId: string,
+  forceMaintenance = false
+): Promise<DeviceItem['status']> {
+  if (forceMaintenance || (await hasOpenIncidenciasForEquipoInDB(equipoId))) {
+    return 'En mantenimiento';
+  }
+  return 'Disponible';
 }
 
 /**
@@ -298,10 +312,11 @@ export async function insertEquipoInDB(item: DeviceItem): Promise<DeviceItem> {
       );
     }
   } else if (item.status !== previous.estado) {
-    // Edición de equipo existente con cambio de estado: pasar por la máquina de estados
+    // Edición de equipo existente con cambio de estado: validar contra la máquina de estados
+    // sin ejecutar un PATCH previo separado (upsertItem persiste el estado en una sola petición).
     if (previous.estado === 'En uso' || previous.estado === 'Reservado') {
       throw new EquipoStateConflictError(
-        `El equipo ${previous.codigo_plai} se encuentra actualmente "${previous.estado}" y su estado solo puede cambiarse desde Reservaciones o Bitácora.`
+        `El equipo ${previous.codigo_plai} se encuentra actualmente "${previous.estado}" y su estado solo puede cambiarse desde Reservaciones o Bitácora. Recarga la página para ver el estado actualizado antes de editar.`
       );
     }
 
@@ -316,19 +331,22 @@ export async function insertEquipoInDB(item: DeviceItem): Promise<DeviceItem> {
       (await hasActiveReservacionForEquipoInDB(item.id))
     ) {
       throw new EquipoStateConflictError(
-        `El equipo ${previous.codigo_plai} tiene una reservación aprobada o un préstamo activo y su estado no puede editarse manualmente.`
+        `El equipo ${previous.codigo_plai} tiene una reservación aprobada o un préstamo activo y su estado no puede editarse manualmente. Recarga la página para ver el estado actualizado antes de editar.`
       );
     }
 
     if (item.status === 'Disponible' && (await hasOpenIncidenciasForEquipoInDB(item.id))) {
       throw new EquipoStateConflictError(
-        `El equipo ${previous.codigo_plai} tiene incidencias de mantenimiento abiertas; resuélvelas en Mantenimiento antes de marcarlo como "Disponible".`
+        `El equipo ${previous.codigo_plai} tiene incidencias de mantenimiento abiertas; resuélvelas en Mantenimiento antes de marcarlo como "Disponible". Recarga la página para ver el estado actualizado antes de editar.`
       );
     }
 
-    await transitionEquipoStatusInDB(item.id, item.status, {
-      contextLabel: 'edición de inventario',
-    });
+    if (!VALID_EQUIPO_TRANSITIONS[previous.estado]?.includes(item.status)) {
+      throw new EquipoStateConflictError(
+        `El equipo ${previous.codigo_plai} no puede pasar a "${item.status}" (edición de inventario) porque su estado actual es "${previous.estado}". Recarga la página para ver el estado actualizado antes de editar.`
+      );
+    }
+
     resolvedStatus = item.status;
   } else {
     resolvedStatus = previous.estado;
@@ -730,15 +748,15 @@ export async function updateBitacoraDevolucionInDB(
   };
 
   if (mergedRow.equipo_id) {
-    const nuevoEstadoEquipo: DeviceItem['status'] = devolucion.incidenciaGenerada
-      ? 'En mantenimiento'
-      : 'Disponible';
-
     // Solo libera el equipo si actualmente está "En uso" y no quedan otros préstamos activos
     const stillHasActiveLoan = await hasActiveBitacoraLoanInDB(mergedRow.equipo_id);
     if (!stillHasActiveLoan) {
       const currentEq = await directus.getItemById<EquipoRow>('equipos', mergedRow.equipo_id);
       if (currentEq && currentEq.estado === 'En uso') {
+        const nuevoEstadoEquipo = await resolveReleaseTargetStatus(
+          mergedRow.equipo_id,
+          Boolean(devolucion.incidenciaGenerada)
+        );
         await transitionEquipoStatusInDB(mergedRow.equipo_id, nuevoEstadoEquipo, {
           allowFrom: ['En uso'],
           contextLabel: 'devolución en bitácora',
@@ -981,7 +999,8 @@ export async function updateReservacionInDB(
               'filter[estado][_eq]': 'Aprobada',
             });
             if (!otherHolders.some((r) => r.id !== id)) {
-              await transitionEquipoStatusInDB(existing.equipo_id, 'Disponible', {
+              const releaseTarget = await resolveReleaseTargetStatus(existing.equipo_id);
+              await transitionEquipoStatusInDB(existing.equipo_id, releaseTarget, {
                 allowFrom: ['Reservado'],
                 contextLabel: 'liberar equipo anterior por reasignación',
               });
@@ -1019,7 +1038,8 @@ export async function updateReservacionInDB(
             'filter[estado][_eq]': 'Aprobada',
           });
           if (!otherHolders.some((r) => r.id !== id)) {
-            await transitionEquipoStatusInDB(targetEquipoId, 'Disponible', {
+            const releaseTarget = await resolveReleaseTargetStatus(targetEquipoId);
+            await transitionEquipoStatusInDB(targetEquipoId, releaseTarget, {
               allowFrom: ['Reservado'],
               contextLabel: 'liberar equipo de reservación rechazada',
             });
@@ -1037,7 +1057,8 @@ export async function updateReservacionInDB(
             'filter[estado][_in]': 'Aprobada,En uso',
           });
           if (!otherActive.some((r) => r.id !== id)) {
-            await transitionEquipoStatusInDB(targetEquipoId, 'Disponible', {
+            const releaseTarget = await resolveReleaseTargetStatus(targetEquipoId);
+            await transitionEquipoStatusInDB(targetEquipoId, releaseTarget, {
               allowFrom: ['Reservado'],
               contextLabel: 'completar reservación',
             });

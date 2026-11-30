@@ -43,6 +43,7 @@ const state = {
   equipos: [] as MockEquipo[],
   reservaciones: [] as MockReserva[],
   bitacora_uso: [] as MockBitacora[],
+  incidencias: [] as { id: string; equipo_id: string; estado: string }[],
   failNextBitacoraCreate: false,
 };
 
@@ -61,6 +62,10 @@ vi.mock('../../../lib/directus', async (importOriginal) => {
             if (params?.['filter[estado][_eq]'] && r.estado !== params['filter[estado][_eq]']) {
               return false;
             }
+            if (params?.['filter[estado][_in]']) {
+              const allowed = String(params['filter[estado][_in]']).split(',');
+              if (!allowed.includes(r.estado)) return false;
+            }
             return true;
           });
         }
@@ -77,6 +82,11 @@ vi.mock('../../../lib/directus', async (importOriginal) => {
             }
             return true;
           });
+        }
+        if (collection === 'incidencias') {
+          return state.incidencias.filter(
+            (i) => !params?.['filter[equipo_id][_eq]'] || i.equipo_id === params['filter[equipo_id][_eq]']
+          );
         }
         return [];
       }),
@@ -191,6 +201,7 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
     ];
 
     state.bitacora_uso = [];
+    state.incidencias = [];
   });
 
   it('al aprobar y entregar la primera reserva y rechazar la segunda, el equipo sigue "En uso" y no se corrompe', async () => {
@@ -638,5 +649,134 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
     expect(failedDelivery.status).toBe(500);
     expect(state.reservaciones[0].estado).toBe('Aprobada');
     expect(state.equipos[0].estado).toBe('Reservado');
+  });
+
+  it('envía el equipo a "En mantenimiento" (no a "Disponible") al rechazar, completar o reasignar una reservación si tiene incidencias abiertas', async () => {
+    state.equipos.push({
+      id: 'vr-02',
+      categoria_id: 'realidad-virtual',
+      nombre: 'Meta Quest 3 #2',
+      marca: 'Meta',
+      modelo: 'Quest 3',
+      codigo_plai: '5151000013-2',
+      estado: 'Disponible',
+      ubicacion: 'Laboratorio VR',
+      especificaciones: ['512 GB'],
+      accesorios: ['2 Controles'],
+    });
+
+    // 1. Aprobar res-1 con vr-01 y reportar incidencia abierta mientras está Reservado
+    await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'res-1', estado: 'Aprobada', equipoId: 'vr-01' }),
+      })
+    );
+    state.incidencias = [{ id: 'inc-open-1', equipo_id: 'vr-01', estado: 'Reportada' }];
+
+    // Caso A: Reasignar res-1 de vr-01 a vr-02 -> vr-01 pasa a "En mantenimiento"
+    const reassign = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'res-1', estado: 'Aprobada', equipoId: 'vr-02' }),
+      })
+    );
+    expect(reassign.status).toBe(200);
+    expect(state.equipos.find((e) => e.id === 'vr-01')?.estado).toBe('En mantenimiento');
+    expect(state.equipos.find((e) => e.id === 'vr-02')?.estado).toBe('Reservado');
+
+    // Caso B: Incidencia abierta en vr-02 y se rechaza res-1 -> vr-02 pasa a "En mantenimiento"
+    state.incidencias.push({ id: 'inc-open-2', equipo_id: 'vr-02', estado: 'En diagnóstico' });
+    const reject = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'res-1', estado: 'Rechazada' }),
+      })
+    );
+    expect(reject.status).toBe(200);
+    expect(state.equipos.find((e) => e.id === 'vr-02')?.estado).toBe('En mantenimiento');
+
+    // Caso C: Completar una reservación Aprobada con incidencia abierta -> pasa a "En mantenimiento"
+    state.equipos.push({
+      id: 'vr-03',
+      categoria_id: 'realidad-virtual',
+      nombre: 'Meta Quest 3 #3',
+      marca: 'Meta',
+      modelo: 'Quest 3',
+      codigo_plai: '5151000013-3',
+      estado: 'Disponible',
+      ubicacion: 'Laboratorio VR',
+      especificaciones: ['512 GB'],
+      accesorios: ['2 Controles'],
+    });
+    await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'res-2', estado: 'Aprobada', equipoId: 'vr-03' }),
+      })
+    );
+    state.incidencias.push({ id: 'inc-open-3', equipo_id: 'vr-03', estado: 'Esperando piezas' });
+
+    const complete = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'res-2', estado: 'Completada' }),
+      })
+    );
+    expect(complete.status).toBe(200);
+    expect(state.equipos.find((e) => e.id === 'vr-03')?.estado).toBe('En mantenimiento');
+  });
+
+  it('permite guardar ediciones en reservaciones de cursos de 3 horas sin aplicar maxReservationHours de equipos', async () => {
+    state.reservaciones.push({
+      id: 'cur-1',
+      folio: 'CUR-20261205-AABB1122',
+      tipo: 'curso',
+      categoria_id: 'desarrollo-experiencias',
+      equipo_id: null,
+      codigo_plai_asignado: null,
+      usuario_keycloak_id: null,
+      usuario_nombre: 'Docente PLAi',
+      usuario_email: 'docente@plai.mx',
+      fecha_uso: '2026-12-05',
+      hora_inicio: '10:00',
+      hora_fin: '13:00',
+      actividad: '[CURSO: Taller Inmersivo] Grupo Matutino',
+      estado: 'Aprobada',
+    });
+
+    const editCourse = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'cur-1',
+          estado: 'Aprobada',
+          horaInicio: '10:00',
+          horaFin: '13:00',
+          observacionesAdmin: 'Confirmado proyector y audio del aula',
+        }),
+      })
+    );
+    expect(editCourse.status).toBe(200);
+
+    // Horario invertido sigue rechazándose con 400 incluso en cursos
+    const invalidCourseHours = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'cur-1',
+          horaInicio: '14:00',
+          horaFin: '13:00',
+        }),
+      })
+    );
+    expect(invalidCourseHours.status).toBe(400);
   });
 });

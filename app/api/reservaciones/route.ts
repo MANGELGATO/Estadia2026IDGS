@@ -101,6 +101,9 @@ export async function PUT(req: NextRequest) {
       );
     }
 
+    // Decisión basada exclusivamente en el campo inmutable `tipo` fijado por el servidor
+    const requiresEquipment = reservationRequiresEquipment({ tipo: reserva.tipo });
+
     // Validar horario resultante cuando el admin edita horaInicio o horaFin
     if (horaInicio !== undefined || horaFin !== undefined) {
       const effectiveStart = (horaInicio ?? reserva.horaInicio).slice(0, 5);
@@ -120,27 +123,29 @@ export async function PUT(req: NextRequest) {
         );
       }
 
-      const sysConfig = await getSystemConfigFromDB();
-      const maxReservationHours = Math.max(1, Number(sysConfig.maxReservationHours || 2));
-      if (durationMinutes > maxReservationHours * 60) {
-        return NextResponse.json(
-          {
-            success: false,
-            message: `La duración máxima permitida por reservación es de ${maxReservationHours} hora(s).`,
-            errors: {
-              horaFin: [
-                `La duración máxima configurada para reservaciones es de ${maxReservationHours} hora(s).`,
-              ],
+      // El límite de horas por préstamo (`maxReservationHours`) solo aplica a reservaciones
+      // de equipo (`tipo === 'equipo'`), no a cursos ni solicitudes de espacio.
+      if (requiresEquipment) {
+        const sysConfig = await getSystemConfigFromDB();
+        const maxReservationHours = Math.max(1, Number(sysConfig.maxReservationHours || 2));
+        if (durationMinutes > maxReservationHours * 60) {
+          return NextResponse.json(
+            {
+              success: false,
+              message: `La duración máxima permitida por reservación es de ${maxReservationHours} hora(s).`,
+              errors: {
+                horaFin: [
+                  `La duración máxima configurada para reservaciones es de ${maxReservationHours} hora(s).`,
+                ],
+              },
             },
-          },
-          { status: 400 }
-        );
+            { status: 400 }
+          );
+        }
       }
     }
 
     const allEquipos = await getEquiposFromDB();
-    // Decisión basada exclusivamente en el campo inmutable `tipo` fijado por el servidor
-    const requiresEquipment = reservationRequiresEquipment({ tipo: reserva.tipo });
 
     const effectiveEstado =
       estado ?? (registrarEntregaEnBitacora && reserva.estado !== 'En uso' ? 'En uso' : undefined);

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
 import { GET, POST, DELETE } from './route';
 import * as nextAuth from 'next-auth';
+import { directus } from '../../../lib/directus';
 
 interface MockEquipo {
   id: string;
@@ -131,6 +132,8 @@ describe('/api/equipos — Protección de estado en edición/baja y vista públi
       })
     );
     expect(res.status).toBe(409);
+    const conflictJson = await res.json();
+    expect(conflictJson.message).toMatch(/recarga la página/i);
     expect(state.equipos[0].estado).toBe('En uso');
 
     // Editar metadatos conservando status: 'En uso' sí debe permitirse
@@ -181,5 +184,53 @@ describe('/api/equipos — Protección de estado en edición/baja y vista públi
     expect(json.data[0].serialNumber).toBeUndefined();
     expect(json.data[0].observations).toBeUndefined();
     expect(json.data[0].responsible).toBeUndefined();
+  });
+
+  it('persiste el cambio de estado en una sola llamada a upsertItem sin mutar el estado si upsertItem falla', async () => {
+    state.equipos[0].estado = 'Disponible';
+    state.bitacora_uso = [];
+
+    const toMaintenance = await POST(
+      new NextRequest('http://localhost:3000/api/equipos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'eq-1',
+          name: 'Meta Quest 3 #1',
+          category: 'Realidad Virtual',
+          brand: 'Meta',
+          model: 'Quest 3',
+          inventoryNumber: 'PLAI-01',
+          status: 'En mantenimiento',
+          location: 'Taller Técnico',
+        }),
+      })
+    );
+    expect(toMaintenance.status).toBe(201);
+    expect(directus.updateItem).not.toHaveBeenCalled();
+    expect(directus.upsertItem).toHaveBeenCalledTimes(1);
+    expect(state.equipos[0].estado).toBe('En mantenimiento');
+
+    // Si upsertItem falla, el estado previo ("En mantenimiento") no queda mutado prematuramente
+    vi.mocked(directus.upsertItem).mockRejectedValueOnce(new Error('Simulated Directus write error'));
+
+    const failedSave = await POST(
+      new NextRequest('http://localhost:3000/api/equipos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'eq-1',
+          name: 'Meta Quest 3 #1',
+          category: 'Realidad Virtual',
+          brand: 'Meta',
+          model: 'Quest 3',
+          inventoryNumber: 'PLAI-01',
+          status: 'Disponible',
+          location: 'Laboratorio VR',
+        }),
+      })
+    );
+    expect(failedSave.status).toBe(500);
+    expect(state.equipos[0].estado).toBe('En mantenimiento');
   });
 });

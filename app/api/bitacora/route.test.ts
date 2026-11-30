@@ -96,6 +96,11 @@ vi.mock('../../../lib/directus', () => ({
           return true;
         });
       }
+      if (collection === 'incidencias') {
+        return state.incidencias.filter(
+          (i) => !params?.['filter[equipo_id][_eq]'] || i.equipo_id === params['filter[equipo_id][_eq]']
+        );
+      }
       return [];
     }),
     updateItem: vi.fn(async (collection: string, id: string, patch: Record<string, unknown>) => {
@@ -283,6 +288,33 @@ describe('/api/bitacora — Entregas y devoluciones seguras', () => {
       expect(doubleClick.status).toBe(409);
       expect(state.bitacora_uso[0].condicion_devolucion).toBe('Dañado');
       expect(state.incidencias).toHaveLength(1);
+    });
+
+    it('pasa el equipo a "En mantenimiento" al devolver sin marcar incidencia si ya tenía una incidencia abierta', async () => {
+      state.incidencias = [
+        {
+          id: 'inc-previa-1',
+          equipo_id: 'vr-01',
+          estado: 'Reportada',
+        },
+      ];
+
+      const ret = await PUT(
+        new NextRequest('http://localhost:3000/api/bitacora', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: 'bit-1',
+            fechaDevolucionReal: '2026-12-01T18:00',
+            condicionDevolucion: 'Excelente',
+            incidenciaGenerada: false,
+          }),
+        })
+      );
+
+      expect(ret.status).toBe(200);
+      expect(state.bitacora_uso[0].estado_prestamo).toBe('Devuelto');
+      expect(state.equipos[0].estado).toBe('En mantenimiento');
     });
   });
 
