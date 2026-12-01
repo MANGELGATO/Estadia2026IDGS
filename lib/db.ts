@@ -175,7 +175,7 @@ export async function findOverlappingEquipmentReservationInDB(params: {
 
     const rowDate = String(r.fecha_uso || '').split('T')[0];
     if (rowDate !== targetDate) continue;
-    if ((r.estado === 'Aprobada' || r.estado === 'Pendiente') && isMexicoDateTimePast(rowDate, r.hora_fin)) {
+    if ((r.estado === 'Aprobada' || r.estado === 'Pendiente') && isReservacionExpired(rowDate, r.hora_fin)) {
       continue;
     }
     if (timeRangesOverlap(params.horaInicio, params.horaFin, r.hora_inicio, r.hora_fin)) {
@@ -212,7 +212,7 @@ export async function findOverlappingSpaceReservationInDB(params: {
     if (r.estado !== 'Aprobada' && r.estado !== 'En uso') continue;
     const rowDate = String(r.fecha_uso || '').split('T')[0];
     if (rowDate !== targetDate) continue;
-    if (r.estado === 'Aprobada' && isMexicoDateTimePast(rowDate, r.hora_fin)) continue;
+    if (r.estado === 'Aprobada' && isReservacionExpired(rowDate, r.hora_fin)) continue;
 
     const rowSpaceKey = extractSpaceKey(r);
     if (rowTipo === 'espacio' && rowSpaceKey !== cleanSpaceKey) continue;
@@ -255,7 +255,7 @@ export async function findOverlappingCourseReservationInDB(params: {
     if (r.estado !== 'Aprobada' && r.estado !== 'En uso') continue;
     const rowDate = String(r.fecha_uso || '').split('T')[0];
     if (rowDate !== targetDate) continue;
-    if (r.estado === 'Aprobada' && isMexicoDateTimePast(rowDate, r.hora_fin)) continue;
+    if (r.estado === 'Aprobada' && isReservacionExpired(rowDate, r.hora_fin)) continue;
 
     if (cleanSpaceKey) {
       const rowSpaceKey = extractSpaceKey(r);
@@ -347,13 +347,14 @@ export async function hasActiveReservacionForEquipoInDB(equipoId: string): Promi
   const reservas = await directus.getItems<ReservacionRow>('reservaciones', {
     'filter[equipo_id][_eq]': equipoId,
   });
+  const now = new Date();
   return reservas.some((r) => {
     if (r.estado === 'En uso') return true;
     if (r.estado === 'Aprobada') {
       if (!r.fecha_uso || !/^\d{4}-\d{2}-\d{2}/.test(String(r.fecha_uso))) {
         return true;
       }
-      return !isMexicoDateTimePast(r.fecha_uso, r.hora_fin);
+      return !isReservacionExpired(r.fecha_uso, r.hora_fin, now);
     }
     return false;
   });
@@ -392,10 +393,11 @@ async function resolveReleaseTargetStatus(
     'filter[equipo_id][_eq]': equipoId,
     'filter[estado][_eq]': 'Aprobada',
   });
+  const now = new Date();
   const hasOtherValidApproval = activeReservas.some(
     (r) =>
       (!excludeReservaId || r.id !== excludeReservaId) &&
-      !isMexicoDateTimePast(r.fecha_uso, r.hora_fin)
+      !isReservacionExpired(r.fecha_uso, r.hora_fin, now)
   );
   if (hasOtherValidApproval) {
     return 'Reservado';
@@ -556,12 +558,13 @@ export async function getEquiposFromDB(): Promise<DeviceItem[]> {
           list.push(res);
           byEquipo.set(res.equipo_id, list);
         }
+        const now = new Date();
         for (const eq of reservedRows) {
           const eqApprovals = byEquipo.get(eq.id);
           if (
             eqApprovals &&
             eqApprovals.length > 0 &&
-            eqApprovals.every((r) => isMexicoDateTimePast(r.fecha_uso, r.hora_fin))
+            eqApprovals.every((r) => isReservacionExpired(r.fecha_uso, r.hora_fin, now))
           ) {
             eq.estado = 'Disponible';
           }
@@ -1013,13 +1016,14 @@ export async function insertBitacoraEntregaInDB(
         const loanStartMs = new Date(toIsoTimestamp(item.fechaEntrega)).getTime();
         const loanEndMs = new Date(toIsoTimestamp(item.fechaDevolucionEstimada)).getTime();
 
+        const now = new Date();
         const ownedByAnotherInSameWindow = holdingReservas.some((r) => {
           if (linkedReservacionId && r.id === linkedReservacionId) return false;
           // Si el registro en mock o DB no tiene fecha_uso, proteger conservadoramente
           if (!r.fecha_uso || !/^\d{4}-\d{2}-\d{2}/.test(String(r.fecha_uso))) {
             return true;
           }
-          if (isMexicoDateTimePast(r.fecha_uso, r.hora_fin)) {
+          if (isReservacionExpired(r.fecha_uso, r.hora_fin, now)) {
             return false;
           }
           const resDate = String(r.fecha_uso).split('T')[0];
@@ -1246,10 +1250,72 @@ interface ReservacionRow {
 }
 
 /**
- * Margen de tolerancia (minutos después de `hora_fin`) antes de marcar una reservación
- * como `Vencida` automáticamente, permitiendo entregas o reprogramaciones por llegadas tarde.
+ * Margen de tolerancia (minutos después de `hora_fin`) antes de considerar vencida una
+ * reservación. Se aplica de forma uniforme en vencimiento automático, catálogo, bloqueos
+ * de inventario/mantenimiento, detección de traslapes, aprobación y entrega.
  */
 export const RESERVACION_EXPIRATION_GRACE_MINUTES = 15;
+
+/**
+ * Indica si una reservación ya venció en `America/Mexico_City`, aplicando de forma
+ * consistente el margen de tolerancia (`RESERVACION_EXPIRATION_GRACE_MINUTES`).
+ */
+export function isReservacionExpired(
+  fechaUso?: string | null,
+  horaFin?: string | null,
+  now: Date = new Date()
+): boolean {
+  const cleanDate = String(fechaUso || '').split('T')[0];
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) return false;
+  return isMexicoDateTimePast(
+    cleanDate,
+    String(horaFin || '00:00'),
+    now,
+    RESERVACION_EXPIRATION_GRACE_MINUTES
+  );
+}
+
+/**
+ * Calcula el instante UTC (ms) estimado de devolución al registrar una entrega:
+ * - Si se entrega antes de `hora_fin`, respeta la `hora_fin` programada.
+ * - Si se entrega tarde dentro de la tolerancia (`nowMs >= endMs`), suma la duración
+ *   reservada a la hora real de entrega (`nowMs`) para que el préstamo no nazca vencido.
+ */
+export function computeDeliveryEstimatedReturnMs(
+  fechaUso: string,
+  horaInicio: string,
+  horaFin: string,
+  nowMs: number = Date.now()
+): number {
+  const cleanDate = String(fechaUso || '').split('T')[0];
+  const cleanStart = String(horaInicio || '09:00').slice(0, 5);
+  const cleanEnd = String(horaFin || '11:00').slice(0, 5);
+  const startMs = new Date(mexicoLocalToUtcIso(cleanDate, cleanStart)).getTime();
+  const endMs = new Date(mexicoLocalToUtcIso(cleanDate, cleanEnd)).getTime();
+  if (Number.isNaN(endMs)) {
+    return nowMs + 60 * 60_000;
+  }
+  const plannedDurationMs =
+    !Number.isNaN(startMs) && endMs > startMs ? endMs - startMs : 60 * 60_000;
+  return nowMs >= endMs ? nowMs + plannedDurationMs : endMs;
+}
+
+function projectEffectiveReservacionEstado(
+  r: ReservacionRow,
+  now: Date
+): ReservacionItem['estado'] {
+  if (r.estado !== 'Pendiente' && r.estado !== 'Aprobada') {
+    return r.estado;
+  }
+  if (!isReservacionExpired(r.fecha_uso, r.hora_fin, now)) {
+    return r.estado;
+  }
+  if (r.estado === 'Pendiente') {
+    return 'Vencida';
+  }
+  const tipo = normalizeReservacionTipo(r.tipo);
+  return tipo === 'espacio' || tipo === 'curso' ? 'Completada' : 'Vencida';
+}
 
 function mapReservacionRow(r: ReservacionRow): ReservacionItem {
   return {
@@ -1293,7 +1359,7 @@ export async function expireOverdueApprovedReservationsInDB(
 
   for (const r of rows) {
     if (r.estado !== 'Aprobada' && r.estado !== 'Pendiente') continue;
-    if (!isMexicoDateTimePast(r.fecha_uso, r.hora_fin, now, RESERVACION_EXPIRATION_GRACE_MINUTES)) {
+    if (!isReservacionExpired(r.fecha_uso, r.hora_fin, now)) {
       continue;
     }
 
@@ -1433,9 +1499,9 @@ export async function getReservacionesFromDB(
 
   if (normalizedEmail && normalizedUserId) {
     params['filter[_or][0][usuario_keycloak_id][_eq]'] = normalizedUserId;
-    params['filter[_or][1][usuario_email][_eq]'] = normalizedEmail;
+    params['filter[_or][1][usuario_email][_icontains]'] = normalizedEmail;
   } else if (normalizedEmail) {
-    params['filter[usuario_email][_eq]'] = normalizedEmail;
+    params['filter[usuario_email][_icontains]'] = normalizedEmail;
   } else if (normalizedUserId) {
     params['filter[usuario_keycloak_id][_eq]'] = normalizedUserId;
   }
@@ -1446,6 +1512,7 @@ export async function getReservacionesFromDB(
     await expireOverdueApprovedReservationsInDB(rows);
   }
 
+  const now = new Date();
   const filtered =
     normalizedEmail || normalizedUserId
       ? rows.filter((r) => {
@@ -1459,7 +1526,13 @@ export async function getReservacionesFromDB(
         })
       : rows;
 
-  return filtered.map(mapReservacionRow);
+  return filtered.map((r) => {
+    const mapped = mapReservacionRow(r);
+    if (!shouldExpire) {
+      mapped.estado = projectEffectiveReservacionEstado(r, now);
+    }
+    return mapped;
+  });
 }
 
 export async function insertReservacionInDB(item: ReservacionItem): Promise<boolean> {
@@ -1523,6 +1596,20 @@ export async function updateReservacionInDB(
   if (requiresEquipment && (nextEstado === 'Aprobada' || nextEstado === 'En uso') && !targetEquipoId) {
     throw new EquipoStateConflictError(
       `No se puede cambiar la reservación ${existing.folio} a "${nextEstado}" sin asignar un equipo físico disponible del inventario.`
+    );
+  }
+
+  // No permitir aprobar ni entregar una reservación cuyo horario + tolerancia ya venció.
+  // Se evalúa sobre la fecha/hora efectiva para permitir reprogramar y aprobar en la misma acción.
+  const isTransitioningToAprobadaGlobal = prevEstado !== 'Aprobada' && nextEstado === 'Aprobada';
+  const isTransitioningToEnUsoGlobal = prevEstado !== 'En uso' && nextEstado === 'En uso';
+  const nowCheck = new Date();
+  if (
+    (isTransitioningToAprobadaGlobal || isTransitioningToEnUsoGlobal) &&
+    isReservacionExpired(effectiveFechaUso, effectiveHoraFin, nowCheck)
+  ) {
+    throw new EquipoStateConflictError(
+      `La reservación ${existing.folio} ya venció (${effectiveFechaUso} ${effectiveHoraInicio}–${effectiveHoraFin}); reprográmala a una fecha y horario vigentes antes de ${isTransitioningToEnUsoGlobal ? 'entregarla' : 'aprobarla'}.`
     );
   }
 
@@ -1680,11 +1767,15 @@ export async function updateReservacionInDB(
           );
         }
 
-        // Verificar que entregar "ahora" hasta `horaFin` no se traslape con otra reservación Aprobada hoy
-        const nowMs = Date.now();
-        const estReturnMs = new Date(
-          mexicoLocalToUtcIso(effectiveFechaUso, effectiveHoraFin)
-        ).getTime();
+        // Verificar que entregar "ahora" hasta la devolución estimada (incluyendo entregas tardías
+        // dentro de la tolerancia) no se traslape con otra reservación Aprobada hoy
+        const nowMs = nowCheck.getTime();
+        const estReturnMs = computeDeliveryEstimatedReturnMs(
+          effectiveFechaUso,
+          effectiveHoraInicio,
+          effectiveHoraFin,
+          nowMs
+        );
         const todaysApprovals = await directus.getItems<ReservacionRow>('reservaciones', {
           'filter[equipo_id][_eq]': targetEquipoId,
           'filter[estado][_eq]': 'Aprobada',
@@ -1694,7 +1785,7 @@ export async function updateReservacionInDB(
           if (r.id === id) return false;
           const resDate = String(r.fecha_uso || '').split('T')[0];
           if (resDate !== effectiveFechaUso) return false;
-          if (isMexicoDateTimePast(resDate, r.hora_fin)) return false;
+          if (isReservacionExpired(resDate, r.hora_fin, nowCheck)) return false;
           const rStartMs = new Date(
             mexicoLocalToUtcIso(resDate, String(r.hora_inicio || '08:00').slice(0, 5))
           ).getTime();
@@ -1747,7 +1838,7 @@ export async function updateReservacionInDB(
             'filter[equipo_id][_eq]': targetEquipoId,
             'filter[estado][_in]': 'Aprobada,En uso',
           });
-          if (!otherInUse.some((r) => r.id !== id && (r.estado === 'En uso' || !isMexicoDateTimePast(r.fecha_uso, r.hora_fin)))) {
+          if (!otherInUse.some((r) => r.id !== id && (r.estado === 'En uso' || !isReservacionExpired(r.fecha_uso, r.hora_fin, nowCheck)))) {
             const releaseTarget = await resolveReleaseTargetStatus(targetEquipoId, false, id);
             if (releaseTarget !== 'Reservado') {
               await transitionEquipoStatusInDB(targetEquipoId, releaseTarget, {

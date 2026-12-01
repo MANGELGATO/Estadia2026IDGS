@@ -1,16 +1,17 @@
 import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import {
+  computeDeliveryEstimatedReturnMs,
   findOverlappingActiveBitacoraLoanInDB,
   getReservacionByIdFromDB,
   getReservacionesByDateFromDB,
   getReservacionesFromDB,
   getSystemConfigFromDB,
+  isReservacionExpired,
   updateReservacionInDB,
   getEquiposFromDB,
   insertBitacoraEntregaInDB,
   EquipoStateConflictError,
-  RESERVACION_EXPIRATION_GRACE_MINUTES,
   ReservacionItem,
   BitacoraItem,
 } from '../../../lib/db';
@@ -21,9 +22,8 @@ import {
   addDaysToYmd,
   getMexicoNowHm,
   getMexicoTodayYmd,
-  isMexicoDateTimePast,
-  mexicoLocalToUtcIso,
 } from '../../../lib/dateMexico';
+import { validateLabSchedule } from '../../../lib/reservation';
 import { reservationRequiresEquipment } from '../../../lib/reservationState';
 import { reservacionUpdateSchema } from '../../../lib/validations/schemas';
 
@@ -143,6 +143,21 @@ export async function PUT(req: NextRequest) {
         );
       }
       if (fechaUso !== reserva.fechaUso) {
+        if (!isClosingStatus) {
+          const daySchedule = validateLabSchedule({ date: fechaUso });
+          if (!daySchedule.valid) {
+            return NextResponse.json(
+              {
+                success: false,
+                message: daySchedule.message,
+                errors: {
+                  fechaUso: [daySchedule.message],
+                },
+              },
+              { status: 400 }
+            );
+          }
+        }
         const sysConfig = await getSystemConfigFromDB();
         const maxAdvanceDays = Math.max(1, Number(sysConfig.maxAdvanceDays || 14));
         const maxAllowedDate = addDaysToYmd(todayMexico, maxAdvanceDays);
@@ -162,10 +177,14 @@ export async function PUT(req: NextRequest) {
     }
 
     const effectiveFechaForTimeCheck = fechaUso ?? reserva.fechaUso;
+    const startChanged =
+      horaInicio !== undefined && horaInicio.slice(0, 5) !== reserva.horaInicio.slice(0, 5);
+    const endChanged =
+      horaFin !== undefined && horaFin.slice(0, 5) !== reserva.horaFin.slice(0, 5);
+
     if (
       effectiveFechaForTimeCheck === todayMexico &&
-      horaInicio !== undefined &&
-      horaInicio.slice(0, 5) !== reserva.horaInicio.slice(0, 5) &&
+      startChanged &&
       !isClosingStatus &&
       horaInicio.slice(0, 5) < getMexicoNowHm()
     ) {
@@ -200,6 +219,26 @@ export async function PUT(req: NextRequest) {
         );
       }
 
+      if ((startChanged || endChanged) && !isClosingStatus) {
+        const timeSchedule = validateLabSchedule({
+          startTime: effectiveStart,
+          endTime: effectiveEnd,
+        });
+        if (!timeSchedule.valid) {
+          return NextResponse.json(
+            {
+              success: false,
+              message: timeSchedule.message,
+              errors: {
+                horaInicio: [timeSchedule.message],
+                horaFin: [timeSchedule.message],
+              },
+            },
+            { status: 400 }
+          );
+        }
+      }
+
       // El límite de horas por préstamo (`maxReservationHours`) solo aplica a reservaciones
       // de equipo (`tipo === 'equipo'`), no a cursos ni solicitudes de espacio.
       if (requiresEquipment) {
@@ -220,6 +259,29 @@ export async function PUT(req: NextRequest) {
           );
         }
       }
+    }
+
+    const isTransitioningToEnUso =
+      reserva.estado !== 'En uso' &&
+      (effectiveEstado === 'En uso' || Boolean(registrarEntregaEnBitacora));
+    const isTransitioningToAprobada =
+      reserva.estado !== 'Aprobada' && effectiveEstado === 'Aprobada';
+
+    // Antes de aprobar o entregar (e incluso antes de auto-asignar equipo), verificar
+    // que el horario efectivo + tolerancia no haya vencido.
+    const effectiveEndForExpiry = (horaFin ?? reserva.horaFin).slice(0, 5);
+    const effectiveStartForExpiry = (horaInicio ?? reserva.horaInicio).slice(0, 5);
+    if (
+      (isTransitioningToAprobada || isTransitioningToEnUso) &&
+      isReservacionExpired(effectiveFechaForTimeCheck, effectiveEndForExpiry)
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: `La reservación ${reserva.folio} ya venció (${effectiveFechaForTimeCheck} ${effectiveStartForExpiry}–${effectiveEndForExpiry}); reprográmala a una fecha y horario vigentes antes de ${isTransitioningToEnUso ? 'entregarla' : 'aprobarla'}.`,
+        },
+        { status: 409 }
+      );
     }
 
     const allEquipos = await getEquiposFromDB();
@@ -310,7 +372,7 @@ export async function PUT(req: NextRequest) {
             if (r.fechaUso !== targetFecha) return false;
             if (
               r.estado === 'Aprobada' &&
-              isMexicoDateTimePast(r.fechaUso, r.horaFin, now, RESERVACION_EXPIRATION_GRACE_MINUTES)
+              isReservacionExpired(r.fechaUso, r.horaFin, now)
             ) {
               return false;
             }
@@ -358,12 +420,6 @@ export async function PUT(req: NextRequest) {
       }
     }
 
-    const isTransitioningToEnUso =
-      reserva.estado !== 'En uso' &&
-      (effectiveEstado === 'En uso' || Boolean(registrarEntregaEnBitacora));
-    const isTransitioningToAprobada =
-      reserva.estado !== 'Aprobada' && effectiveEstado === 'Aprobada';
-
     const updatePayload: Partial<ReservacionItem> = {
       ...(effectiveEstado ? { estado: effectiveEstado } : {}),
       ...(requiresEquipment && resolvedEquipoId ? { equipoId: resolvedEquipoId } : {}),
@@ -393,10 +449,19 @@ export async function PUT(req: NextRequest) {
       const assignedDevice = allEquipos.find((e) => e.id === resolvedEquipoId);
       if (assignedDevice) {
         const previousDeviceStatus = assignedDevice.status;
-        const nowUtcIso = new Date().toISOString();
+        const deliveryNow = new Date();
+        const nowUtcIso = deliveryNow.toISOString();
         const estDate = fechaUso || reserva.fechaUso;
-        const estTime = (horaFin || reserva.horaFin || '14:00').slice(0, 5);
-        const estReturnUtcIso = mexicoLocalToUtcIso(estDate, estTime);
+        const estStartTime = (horaInicio || reserva.horaInicio || '09:00').slice(0, 5);
+        const estEndTime = (horaFin || reserva.horaFin || '11:00').slice(0, 5);
+        const estReturnUtcIso = new Date(
+          computeDeliveryEstimatedReturnMs(
+            estDate,
+            estStartTime,
+            estEndTime,
+            deliveryNow.getTime()
+          )
+        ).toISOString();
 
         const bitItem: BitacoraItem = {
           id: `bit-${crypto.randomUUID()}`,

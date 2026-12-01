@@ -4,6 +4,7 @@ import { GET, POST, DELETE } from './route';
 import * as nextAuth from 'next-auth';
 import { directus } from '../../../lib/directus';
 import { getEquipoByCodigoPLAi } from '../../../lib/db';
+import { getMexicoTodayYmd } from '../../../lib/dateMexico';
 
 interface MockEquipo {
   id: string;
@@ -362,5 +363,53 @@ describe('/api/equipos — Protección de estado en edición/baja y vista públi
     );
     expect(editStale.status).toBe(201);
     expect(state.equipos[0].estado).toBe('En mantenimiento');
+  });
+
+  it('respeta la tolerancia de 15 minutos en catálogo y bloqueo de edición mientras la reservación sigue entregable', async () => {
+    const fiveMinAgo = new Date(Date.now() - 5 * 60_000);
+    const endHm = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'America/Mexico_City',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).format(fiveMinAgo);
+    const todayForFiveMinAgo = getMexicoTodayYmd(fiveMinAgo);
+
+    state.equipos[0].estado = 'Reservado';
+    state.bitacora_uso = [];
+    state.reservaciones = [
+      {
+        id: 'res-en-tolerancia',
+        equipo_id: 'eq-1',
+        estado: 'Aprobada',
+        fecha_uso: todayForFiveMinAgo,
+        hora_fin: endHm,
+      },
+    ];
+
+    const getRes = await GET();
+    expect(getRes.status).toBe(200);
+    const getJson = await getRes.json();
+    // Dentro de los 15 min de tolerancia sigue Reservado (no Disponible)
+    expect(getJson.data[0].status).toBe('Reservado');
+
+    // Tampoco permite cambiar manualmente su estado desde inventario durante la tolerancia
+    const editDuringGrace = await POST(
+      new NextRequest('http://localhost:3000/api/equipos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'eq-1',
+          name: 'Meta Quest 3 #1',
+          category: 'Realidad Virtual',
+          brand: 'Meta',
+          model: 'Quest 3',
+          inventoryNumber: 'PLAI-01',
+          status: 'En mantenimiento',
+          location: 'Laboratorio VR',
+        }),
+      })
+    );
+    expect(editDuringGrace.status).toBe(409);
   });
 });

@@ -2,7 +2,23 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
 import { GET, PUT } from './route';
 import * as nextAuth from 'next-auth';
-import { addDaysToYmd, getMexicoTodayYmd } from '../../../lib/dateMexico';
+import { addDaysToYmd, getMexicoTodayYmd, isMexicoWeekendYmd } from '../../../lib/dateMexico';
+
+function getFutureBusinessDay(minDaysAhead = 1): string {
+  let candidate = addDaysToYmd(getMexicoTodayYmd(), minDaysAhead);
+  while (isMexicoWeekendYmd(candidate)) {
+    candidate = addDaysToYmd(candidate, 1);
+  }
+  return candidate;
+}
+
+function getNextWeekendDay(): string {
+  let candidate = addDaysToYmd(getMexicoTodayYmd(), 1);
+  while (!isMexicoWeekendYmd(candidate)) {
+    candidate = addDaysToYmd(candidate, 1);
+  }
+  return candidate;
+}
 
 interface MockEquipo {
   id: string;
@@ -342,7 +358,6 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
           id: 'res-1',
           estado: 'En uso',
           observacionesAdmin: 'Se agregó adaptador USB-C adicional',
-          horaFin: '23:30',
         }),
       })
     );
@@ -493,6 +508,7 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
   });
 
   it('rechaza con 409 aprobar una reservación de equipo sin dispositivo disponible y permite cerrar espacios desde "En uso"', async () => {
+    const futureBusinessDate = getFutureBusinessDay(2);
     // Reservación de equipo sin equipo asignado y sin ningún equipo Disponible en su categoría
     state.equipos[0].estado = 'En mantenimiento';
     state.reservaciones.push({
@@ -505,7 +521,7 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
       usuario_keycloak_id: 'kc-usr-3',
       usuario_nombre: 'Usuario Tres',
       usuario_email: 'tres@plai.mx',
-      fecha_uso: '2026-12-01',
+      fecha_uso: futureBusinessDate,
       hora_inicio: '10:00',
       hora_fin: '12:00',
       actividad: 'Práctica VR sin equipo',
@@ -532,7 +548,7 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
       usuario_keycloak_id: 'kc-usr-4',
       usuario_nombre: 'Usuario Cuatro',
       usuario_email: 'cuatro@plai.mx',
-      fecha_uso: '2026-12-01',
+      fecha_uso: futureBusinessDate,
       hora_inicio: '10:00',
       hora_fin: '12:00',
       actividad: '[ESPACIO: Auditorio Principal] Conferencia',
@@ -1139,9 +1155,8 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
   });
 
   it('bloquea con 409 aprobar sobre un préstamo vencido sin devolver, reprogramar una reserva Aprobada sobre un préstamo activo y entregar una reserva de fecha futura', async () => {
-    const today = getMexicoTodayYmd();
-    const tomorrow = addDaysToYmd(today, 1);
-    const inThreeDays = addDaysToYmd(today, 3);
+    const tomorrow = getFutureBusinessDay(1);
+    const inThreeDays = getFutureBusinessDay(3);
 
     // 1. Préstamo vencido sin devolver (terminó hace 2 horas y sigue Activo) -> bloquea aprobaciones futuras
     state.equipos[0].estado = 'En uso';
@@ -1500,9 +1515,17 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
       );
       expect(deliverDuringGrace.status).toBe(200);
       expect(state.reservaciones[0].estado).toBe('En uso');
+      // Entrega tardía dentro de tolerancia: la devolución estimada debe calcularse desde
+      // la hora real de entrega (futuro), nunca nacer vencida con la hora_fin original.
+      expect(state.bitacora_uso).toHaveLength(1);
+      const estReturnMs = new Date(state.bitacora_uso[0].fecha_devolucion_estimada!).getTime();
+      expect(estReturnMs).toBeGreaterThan(Date.now() + 30 * 60_000);
     }
 
-    // 3. Usuario estándar en GET /api/reservaciones no dispara vencimientos globales
+    // 3. Usuario estándar en GET /api/reservaciones:
+    //    - no dispara vencimientos globales en Directus (la fila ajena no se muta)
+    //    - sí ve sus propias reservaciones expiradas proyectadas como Vencida/Completada
+    //    - coincide con correos legados con mayúsculas sin usuario_keycloak_id
     state.reservaciones = [
       {
         id: 'res-otro-vencida',
@@ -1520,12 +1543,148 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
         actividad: 'Otra reserva vieja',
         estado: 'Aprobada',
       },
+      {
+        id: 'res-mia-vencida',
+        folio: 'RES-MIA-OLD',
+        tipo: 'equipo',
+        categoria_id: 'realidad-virtual',
+        equipo_id: 'vr-01',
+        codigo_plai_asignado: '5151000013-1',
+        usuario_keycloak_id: null,
+        usuario_nombre: 'Usuario Uno',
+        usuario_email: 'Uno@PLAi.MX',
+        fecha_uso: '2026-11-10',
+        hora_inicio: '09:00',
+        hora_fin: '11:00',
+        actividad: 'Mi reserva vieja sin recoger',
+        estado: 'Aprobada',
+      },
+      {
+        id: 'res-espacio-mio-pasado',
+        folio: 'ESP-MIO-OLD',
+        tipo: 'espacio',
+        categoria_id: 'computo-multimedia',
+        equipo_id: null,
+        codigo_plai_asignado: 'ESPACIO-AUDITORIO',
+        usuario_keycloak_id: 'kc-usr-1',
+        usuario_nombre: 'Usuario Uno',
+        usuario_email: 'uno@plai.mx',
+        fecha_uso: '2026-11-10',
+        hora_inicio: '10:00',
+        hora_fin: '12:00',
+        actividad: '[ESPACIO: Auditorio] Evento pasado',
+        estado: 'Aprobada',
+      },
     ];
     getServerSessionMock.mockResolvedValueOnce({
       user: { id: 'kc-usr-1', name: 'Usuario Uno', email: 'uno@plai.mx', role: 'usuario' },
     });
     const userGet = await GET();
     expect(userGet.status).toBe(200);
-    expect(state.reservaciones[0].estado).toBe('Aprobada');
+    const userJson = await userGet.json();
+    expect(state.reservaciones[0].estado).toBe('Aprobada'); // ajena intacta en Directus
+    expect(state.reservaciones[1].estado).toBe('Aprobada'); // solo lectura, sin escritura en Directus
+    expect(userJson.data).toHaveLength(2);
+    expect(userJson.data.find((r: { id: string }) => r.id === 'res-mia-vencida')?.estado).toBe('Vencida');
+    expect(userJson.data.find((r: { id: string }) => r.id === 'res-espacio-mio-pasado')?.estado).toBe('Completada');
+  });
+
+  it('rechaza con 409 aprobar o entregar reservaciones ya vencidas (fuera de tolerancia) y rechaza con 400 reprogramar a fin de semana u horario fuera de 09:00-19:00', async () => {
+    const yesterday = addDaysToYmd(getMexicoTodayYmd(), -1);
+    const weekend = getNextWeekendDay();
+    const businessDay = getFutureBusinessDay(2);
+
+    // 1. Aprobar solicitud de ayer (ya vencida) -> 409 sin tocar el equipo
+    state.equipos[0].estado = 'Disponible';
+    state.reservaciones = [
+      {
+        id: 'res-ayer-pend',
+        folio: 'RES-AYER-1',
+        tipo: 'equipo',
+        categoria_id: 'realidad-virtual',
+        equipo_id: 'vr-01',
+        codigo_plai_asignado: '5151000013-1',
+        usuario_keycloak_id: 'kc-usr-1',
+        usuario_nombre: 'Usuario Ayer',
+        usuario_email: 'ayer@plai.mx',
+        fecha_uso: yesterday,
+        hora_inicio: '10:00',
+        hora_fin: '12:00',
+        actividad: 'Práctica vencida ayer',
+        estado: 'Pendiente',
+      },
+      {
+        id: 'res-hoy-vencida-apr',
+        folio: 'RES-HOY-OLD',
+        tipo: 'equipo',
+        categoria_id: 'realidad-virtual',
+        equipo_id: 'vr-01',
+        codigo_plai_asignado: '5151000013-1',
+        usuario_keycloak_id: 'kc-usr-1',
+        usuario_nombre: 'Usuario Tarde',
+        usuario_email: 'tarde@plai.mx',
+        fecha_uso: getMexicoTodayYmd(),
+        hora_inicio: '09:00',
+        hora_fin: '10:00',
+        actividad: 'Práctica matutina ya vencida',
+        estado: 'Aprobada',
+      },
+    ];
+
+    const approveExpired = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'res-ayer-pend', estado: 'Aprobada', equipoId: 'vr-01' }),
+      })
+    );
+    expect(approveExpired.status).toBe(409);
+    const approveExpiredJson = await approveExpired.json();
+    expect(approveExpiredJson.message).toMatch(/venci/i);
+    expect(state.equipos[0].estado).toBe('Disponible');
+
+    // 2. Entregar reserva aprobada cuyo horario + 15 min ya pasó (si ahora > 10:15 CDMX, o usando fecha de ayer) -> 409
+    state.reservaciones[1].fecha_uso = yesterday;
+    const deliverExpired = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'res-hoy-vencida-apr',
+          estado: 'En uso',
+          registrarEntregaEnBitacora: true,
+        }),
+      })
+    );
+    expect(deliverExpired.status).toBe(409);
+    expect(state.bitacora_uso).toHaveLength(0);
+
+    // 3. Reprogramar a fin de semana -> 400
+    const rescheduleWeekend = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'res-ayer-pend',
+          fechaUso: weekend,
+        }),
+      })
+    );
+    expect(rescheduleWeekend.status).toBe(400);
+
+    // 4. Reprogramar a horario fuera de 09:00-19:00 -> 400
+    const rescheduleAfterHours = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'res-ayer-pend',
+          fechaUso: businessDay,
+          horaInicio: '18:00',
+          horaFin: '20:00',
+        }),
+      })
+    );
+    expect(rescheduleAfterHours.status).toBe(400);
   });
 });

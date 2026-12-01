@@ -14,6 +14,7 @@ import { DirectusError } from '../../../lib/directus';
 import { requireSession, isStaffRole } from '../../../lib/authGuard';
 import { generateEntityId, generateFolio } from '../../../lib/folio';
 import { addDaysToYmd, getMexicoNowHm, getMexicoTodayYmd } from '../../../lib/dateMexico';
+import { LAB_CLOSING_MINUTES, toMinutes, validateLabSchedule } from '../../../lib/reservation';
 import { normalizeReservacionTipo } from '../../../lib/reservationState';
 import {
   checkRateLimit,
@@ -145,26 +146,29 @@ export async function POST(req: NextRequest) {
       : 'computo-multimedia';
 
     const maxReservationHours = Math.max(1, Math.min(8, Number(sysConfig.maxReservationHours || 2)));
-    const [h, m] = parsed.data.hora.split(':').map(Number);
-    const startMinutes = h * 60 + m;
-    const OPENING_MINUTES = 8 * 60; // 08:00
-    const MAX_START_MINUTES = 19 * 60 + 30; // 19:30 (alineado con max="19:30" del formulario)
-    const CLOSING_MINUTES = 20 * 60; // 20:00
+    const startMinutes = toMinutes(parsed.data.hora);
+    const MAX_START_MINUTES = LAB_CLOSING_MINUTES - 30; // 18:30 (cierre a las 19:00)
 
-    if (startMinutes < OPENING_MINUTES || startMinutes > MAX_START_MINUTES) {
+    const scheduleCheck = validateLabSchedule({
+      date: parsed.data.fecha,
+      startTime: parsed.data.hora,
+    });
+    if (!scheduleCheck.valid || startMinutes > MAX_START_MINUTES) {
+      const isWeekend = !scheduleCheck.valid && scheduleCheck.reason === 'weekend';
+      const msg = isWeekend
+        ? scheduleCheck.message
+        : 'El horario de atención para solicitudes de espacio es de lunes a viernes de 09:00 a 18:30 (cierre a las 19:00 hrs).';
       return NextResponse.json(
         {
           success: false,
-          message: 'El horario permitido para solicitudes de espacio es de 08:00 a 19:30 (cierre a las 20:00).',
-          errors: {
-            hora: ['Selecciona una hora de inicio entre 08:00 y 19:30 (el laboratorio cierra a las 20:00).'],
-          },
+          message: msg,
+          errors: isWeekend ? { fecha: [msg] } : { hora: [msg] },
         },
         { status: 400 }
       );
     }
 
-    const endMinutes = Math.min(startMinutes + maxReservationHours * 60, CLOSING_MINUTES);
+    const endMinutes = Math.min(startMinutes + maxReservationHours * 60, LAB_CLOSING_MINUTES);
     const endH = Math.floor(endMinutes / 60);
     const endM = endMinutes % 60;
     const horaFin = `${String(endH).padStart(2, '0')}:${String(endM).padStart(2, '0')}`;

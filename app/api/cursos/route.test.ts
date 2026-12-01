@@ -2,8 +2,24 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
 import { GET, POST } from './route';
 import { rateLimiter } from '../../../lib/rateLimit';
-import { addDaysToYmd, getMexicoTodayYmd } from '../../../lib/dateMexico';
+import { addDaysToYmd, getMexicoTodayYmd, isMexicoWeekendYmd } from '../../../lib/dateMexico';
 import * as nextAuth from 'next-auth';
+
+function getFutureBusinessDay(minDaysAhead = 1): string {
+  let candidate = addDaysToYmd(getMexicoTodayYmd(), minDaysAhead);
+  while (isMexicoWeekendYmd(candidate)) {
+    candidate = addDaysToYmd(candidate, 1);
+  }
+  return candidate;
+}
+
+function getNextWeekendDay(): string {
+  let candidate = addDaysToYmd(getMexicoTodayYmd(), 1);
+  while (!isMexicoWeekendYmd(candidate)) {
+    candidate = addDaysToYmd(candidate, 1);
+  }
+  return candidate;
+}
 
 const mockCursos = [
   {
@@ -153,8 +169,40 @@ describe('/api/cursos API Endpoint (privacidad PII y validación Zod)', () => {
     expect(json.errors?.fecha).toBeDefined();
   });
 
-  it('crea curso válido con folio criptográfico único (201) y exige acceptPrivacy', async () => {
-    const futureDate = addDaysToYmd(getMexicoTodayYmd(), 5);
+  it('crea curso válido con folio criptográfico único (201) y exige acceptPrivacy, día hábil y horario operativo', async () => {
+    const futureDate = getFutureBusinessDay(3);
+    const weekendDate = getNextWeekendDay();
+
+    const weekendRes = await POST(
+      new NextRequest('http://localhost:3000/api/cursos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          solicitanteNombre: 'Usuario Actual',
+          fecha: weekendDate,
+          titulo: 'Taller en fin de semana',
+          asistentes: 12,
+          acceptPrivacy: true,
+        }),
+      })
+    );
+    expect(weekendRes.status).toBe(400);
+
+    const outOfHoursRes = await POST(
+      new NextRequest('http://localhost:3000/api/cursos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          solicitanteNombre: 'Usuario Actual',
+          fecha: futureDate,
+          hora: '18:00 - 21:00',
+          titulo: 'Taller nocturno',
+          asistentes: 12,
+          acceptPrivacy: true,
+        }),
+      })
+    );
+    expect(outOfHoursRes.status).toBe(400);
 
     const noPrivacyRes = await POST(
       new NextRequest('http://localhost:3000/api/cursos', {
@@ -207,7 +255,7 @@ describe('/api/cursos API Endpoint (privacidad PII y validación Zod)', () => {
   });
 
   it('rechaza con 409 un curso que se traslapa con un espacio aprobado y compensa (borra) el curso si falla crear su reservación', async () => {
-    const futureDate = addDaysToYmd(getMexicoTodayYmd(), 4);
+    const futureDate = getFutureBusinessDay(3);
     mockReservas = [
       {
         id: 'esp-confirmado-1',
@@ -260,7 +308,7 @@ describe('/api/cursos API Endpoint (privacidad PII y validación Zod)', () => {
   });
 
   it('valida espacioId en /api/cursos: inexistente (400), en Mantenimiento (409), exceso de capacidad (400) y válido (201)', async () => {
-    const futureDate = addDaysToYmd(getMexicoTodayYmd(), 5);
+    const futureDate = getFutureBusinessDay(3);
 
     const nonexistentSpaceRes = await POST(
       new NextRequest('http://localhost:3000/api/cursos', {

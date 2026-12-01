@@ -14,6 +14,7 @@ import { requireSession, isStaffRole } from '../../../lib/authGuard';
 import { logger } from '../../../lib/logger';
 import { generateFolio } from '../../../lib/folio';
 import { addDaysToYmd, getMexicoNowHm, getMexicoTodayYmd } from '../../../lib/dateMexico';
+import { validateLabSchedule } from '../../../lib/reservation';
 import { courseRequestSchema, cursoPayloadSchema } from '../../../lib/validations/schemas';
 import {
   checkRateLimit,
@@ -210,6 +211,25 @@ export async function POST(req: NextRequest) {
     }
 
     const { horaInicio, horaFin } = parseCourseTimeRange(normalizedInput.hora);
+    const scheduleCheck = validateLabSchedule({
+      date: normalizedInput.fecha,
+      startTime: horaInicio,
+      endTime: horaFin,
+    });
+    if (!scheduleCheck.valid) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: scheduleCheck.message,
+          errors:
+            scheduleCheck.reason === 'weekend'
+              ? { fecha: [scheduleCheck.message] }
+              : { hora: [scheduleCheck.message] },
+        },
+        { status: 400 }
+      );
+    }
+
     if (normalizedInput.fecha === todayMexico && horaInicio < getMexicoNowHm()) {
       return NextResponse.json(
         {

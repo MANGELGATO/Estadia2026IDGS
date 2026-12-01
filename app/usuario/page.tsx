@@ -154,6 +154,7 @@ export default function UserDashboard() {
                 reserva.estado === 'Aprobada' || reserva.estado === 'En uso' ? 'bg-emerald-100 text-emerald-800' :
                 reserva.estado === 'Pendiente' ? 'bg-amber-100 text-amber-800' :
                 reserva.estado === 'Completada' ? 'bg-gray-100 text-gray-700' :
+                reserva.estado === 'Vencida' ? 'bg-orange-100 text-orange-800' :
                 'bg-rose-100 text-rose-800';
 
               return (
