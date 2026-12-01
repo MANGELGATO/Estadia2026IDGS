@@ -176,16 +176,24 @@ export function getMexicoNowHm(baseDate: Date = new Date()): string {
 
 /**
  * Determina si una fecha `YYYY-MM-DD` y hora `HH:mm` en `America/Mexico_City`
- * ya transcurrió respecto a `baseDate` (por defecto `new Date()`).
+ * ya transcurrió respecto a `baseDate` (por defecto `new Date()`), con un margen
+ * opcional de tolerancia en minutos (`graceMinutes`).
  */
 export function isMexicoDateTimePast(
   ymd: string,
   hhmm: string,
-  baseDate: Date = new Date()
+  baseDate: Date = new Date(),
+  graceMinutes = 0
 ): boolean {
   const cleanDate = String(ymd || '').split('T')[0];
   if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) return false;
   const cleanTime = String(hhmm || '00:00').slice(0, 5);
+  if (graceMinutes > 0) {
+    const targetMs = new Date(mexicoLocalToUtcIso(cleanDate, cleanTime)).getTime();
+    if (!Number.isNaN(targetMs)) {
+      return targetMs + graceMinutes * 60_000 < baseDate.getTime();
+    }
+  }
   const today = getMexicoTodayYmd(baseDate);
   if (cleanDate < today) return true;
   if (cleanDate > today) return false;

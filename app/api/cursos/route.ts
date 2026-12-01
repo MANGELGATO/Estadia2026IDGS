@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import {
   findOverlappingCourseReservationInDB,
   getCursosFromDB,
+  getEspacioByIdFromDB,
   getSystemConfigFromDB,
   insertCursoInDB,
   parseCourseTimeRange,
@@ -222,10 +223,62 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Si se eligió un espacio físico específico, validarlo contra la colección `espacios`:
+    // que exista (400), esté Disponible (409) y tenga capacidad suficiente para los asistentes (400).
+    let courseSpaceKey: string | undefined;
+    if (normalizedInput.espacioId) {
+      const espacio = await getEspacioByIdFromDB(normalizedInput.espacioId);
+      if (!espacio) {
+        return NextResponse.json(
+          {
+            success: false,
+            message: `El espacio "${normalizedInput.espacioId}" no existe en el catálogo institucional de PLAi.`,
+            errors: {
+              espacioId: ['El espacio seleccionado no existe en el catálogo de PLAi.'],
+            },
+          },
+          { status: 400 }
+        );
+      }
+
+      if (espacio.estado !== 'Disponible') {
+        return NextResponse.json(
+          {
+            success: false,
+            message: `El espacio "${espacio.nombre}" se encuentra actualmente "${espacio.estado}" y no admite nuevas solicitudes.`,
+            errors: {
+              espacioId: [`El espacio se encuentra "${espacio.estado}".`],
+            },
+          },
+          { status: 409 }
+        );
+      }
+
+      if (normalizedInput.asistentes > espacio.capacidad) {
+        return NextResponse.json(
+          {
+            success: false,
+            message: `El espacio "${espacio.nombre}" tiene capacidad máxima para ${espacio.capacidad} personas y solicitaste ${normalizedInput.asistentes}.`,
+            errors: {
+              asistentes: [
+                `El número de asistentes (${normalizedInput.asistentes}) excede la capacidad máxima de ${espacio.nombre} (${espacio.capacidad} personas).`,
+              ],
+              espacioId: [
+                `Selecciona un espacio con capacidad para al menos ${normalizedInput.asistentes} personas.`,
+              ],
+            },
+          },
+          { status: 400 }
+        );
+      }
+
+      courseSpaceKey = `ESPACIO-${espacio.id.toUpperCase()}`;
+      if (normalizedInput.lugar === 'Laboratorios PLAi · Ciudad Creativa Digital') {
+        normalizedInput.lugar = `${espacio.nombre} · PLAi Ciudad Creativa Digital`;
+      }
+    }
+
     // Impedir traslape con cursos/visitas o solicitudes de espacio ya aprobadas o en uso
-    const courseSpaceKey = normalizedInput.espacioId
-      ? `ESPACIO-${normalizedInput.espacioId.toUpperCase()}`
-      : undefined;
     const overlappingEvent = await findOverlappingCourseReservationInDB({
       fechaUso: normalizedInput.fecha,
       horaInicio,

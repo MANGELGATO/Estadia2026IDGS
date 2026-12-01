@@ -49,9 +49,30 @@ vi.mock('../../../lib/directus', async (importOriginal) => {
   return {
     ...actual,
     directus: {
-      getItemById: vi.fn(async (collection: string) => {
+      getItemById: vi.fn(async (collection: string, id?: string) => {
         if (collection === 'configuracion') {
           return { id: 'general', valor: { maxReservationHours: 2, maxAdvanceDays: 14 } };
+        }
+        if (collection === 'espacios') {
+          if (id === 'lab-vr') {
+            return {
+              id: 'lab-vr',
+              nombre: 'Laboratorio VR',
+              tipo: 'Laboratorio VR',
+              capacidad: 20,
+              estado: 'Disponible',
+            };
+          }
+          if (id === 'taller-maker') {
+            return {
+              id: 'taller-maker',
+              nombre: 'Taller Maker',
+              tipo: 'Taller Maker',
+              capacidad: 25,
+              estado: 'Mantenimiento',
+            };
+          }
+          return null;
         }
         return null;
       }),
@@ -236,5 +257,73 @@ describe('/api/cursos API Endpoint (privacidad PII y validación Zod)', () => {
     expect(orphanPreventedRes.status).toBe(500);
     expect(deletedCursoIds).toHaveLength(1);
     expect(deletedCursoIds[0]).toMatch(/^CUR-/);
+  });
+
+  it('valida espacioId en /api/cursos: inexistente (400), en Mantenimiento (409), exceso de capacidad (400) y válido (201)', async () => {
+    const futureDate = addDaysToYmd(getMexicoTodayYmd(), 5);
+
+    const nonexistentSpaceRes = await POST(
+      new NextRequest('http://localhost:3000/api/cursos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          solicitanteNombre: 'Usuario Actual',
+          fecha: futureDate,
+          titulo: 'Taller en sala fantasma',
+          espacioId: 'sala-inexistente',
+          asistentes: 10,
+          acceptPrivacy: true,
+        }),
+      })
+    );
+    expect(nonexistentSpaceRes.status).toBe(400);
+
+    const maintenanceSpaceRes = await POST(
+      new NextRequest('http://localhost:3000/api/cursos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          solicitanteNombre: 'Usuario Actual',
+          fecha: futureDate,
+          titulo: 'Taller en espacio en mantenimiento',
+          espacioId: 'taller-maker',
+          asistentes: 10,
+          acceptPrivacy: true,
+        }),
+      })
+    );
+    expect(maintenanceSpaceRes.status).toBe(409);
+
+    const overCapacityRes = await POST(
+      new NextRequest('http://localhost:3000/api/cursos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          solicitanteNombre: 'Usuario Actual',
+          fecha: futureDate,
+          titulo: 'Visita masiva en sala pequeña',
+          espacioId: 'lab-vr',
+          asistentes: 100,
+          acceptPrivacy: true,
+        }),
+      })
+    );
+    expect(overCapacityRes.status).toBe(400);
+
+    const validSpaceRes = await POST(
+      new NextRequest('http://localhost:3000/api/cursos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          solicitanteNombre: 'Usuario Actual',
+          fecha: futureDate,
+          titulo: 'Taller VR dentro de cupo',
+          espacioId: 'lab-vr',
+          asistentes: 15,
+          acceptPrivacy: true,
+        }),
+      })
+    );
+    expect(validSpaceRes.status).toBe(201);
   });
 });

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
 import { POST, PUT } from './route';
 import * as nextAuth from 'next-auth';
+import { addDaysToYmd, getMexicoTodayYmd } from '../../../lib/dateMexico';
 
 interface MockEquipo {
   id: string;
@@ -23,6 +24,7 @@ interface MockReserva {
   equipo_id: string | null;
   codigo_plai_asignado: string | null;
   usuario_email: string;
+  fecha_uso?: string;
   estado: string;
 }
 
@@ -539,6 +541,37 @@ describe('/api/bitacora — Entregas y devoluciones seguras', () => {
       expect(state.equipos.find((e) => e.id === 'eq-x')?.estado).toBe('En uso');
       expect(state.reservaciones.find((r) => r.id === 'res-aprobada-x')?.estado).toBe('En uso');
       expect(state.bitacora_uso).toHaveLength(1);
+    });
+
+    it('rechaza con 409 la entrega manual desde Bitácora si la reservación vinculada está programada para otro día', async () => {
+      const futureDate = addDaysToYmd(getMexicoTodayYmd(), 3);
+      state.reservaciones.push({
+        id: 'res-aprobada-futura',
+        folio: 'RES-FUT-1',
+        tipo: 'equipo',
+        equipo_id: 'eq-x',
+        codigo_plai_asignado: 'PLAI-X',
+        usuario_email: 'user@plai.mx',
+        fecha_uso: futureDate,
+        estado: 'Aprobada',
+      });
+
+      const res = await POST(
+        new NextRequest('http://localhost:3000/api/bitacora', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            codigoPlai: 'PLAI-X',
+            usuarioNombre: 'Usuario Uno',
+            fechaEntrega: `${getMexicoTodayYmd()}T10:00`,
+            fechaDevolucionEstimada: `${getMexicoTodayYmd()}T12:00`,
+            reservaId: 'res-aprobada-futura',
+          }),
+        })
+      );
+      expect(res.status).toBe(409);
+      expect(state.equipos.find((e) => e.id === 'eq-x')?.estado).toBe('Reservado');
+      expect(state.bitacora_uso).toHaveLength(0);
     });
   });
 });

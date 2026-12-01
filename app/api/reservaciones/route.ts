@@ -2,19 +2,28 @@ import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import {
   findOverlappingActiveBitacoraLoanInDB,
+  getReservacionByIdFromDB,
+  getReservacionesByDateFromDB,
   getReservacionesFromDB,
   getSystemConfigFromDB,
   updateReservacionInDB,
   getEquiposFromDB,
   insertBitacoraEntregaInDB,
   EquipoStateConflictError,
+  RESERVACION_EXPIRATION_GRACE_MINUTES,
   ReservacionItem,
   BitacoraItem,
 } from '../../../lib/db';
 import { directus, DirectusError } from '../../../lib/directus';
 import { requireSession, isStaffRole } from '../../../lib/authGuard';
 import { logger } from '../../../lib/logger';
-import { addDaysToYmd, getMexicoNowHm, getMexicoTodayYmd, mexicoLocalToUtcIso } from '../../../lib/dateMexico';
+import {
+  addDaysToYmd,
+  getMexicoNowHm,
+  getMexicoTodayYmd,
+  isMexicoDateTimePast,
+  mexicoLocalToUtcIso,
+} from '../../../lib/dateMexico';
 import { reservationRequiresEquipment } from '../../../lib/reservationState';
 import { reservacionUpdateSchema } from '../../../lib/validations/schemas';
 
@@ -39,11 +48,13 @@ export async function GET() {
   if (auth.errorResponse) return auth.errorResponse;
 
   try {
-    // El personal (admin / colaborador) consulta todas; un usuario final solo ve sus propias reservaciones
+    // El personal (admin / colaborador) consulta todas (con barrido de vencimiento);
+    // un usuario final solo lee sus propias reservaciones filtradas en Directus sin barrido global.
     const staff = isStaffRole(auth.user.role);
     const reservaciones = await getReservacionesFromDB(
       staff ? undefined : auth.user.email,
-      staff ? undefined : auth.user.id
+      staff ? undefined : auth.user.id,
+      { expireOverdue: staff }
     );
     return NextResponse.json({
       success: true,
@@ -99,8 +110,9 @@ export async function PUT(req: NextRequest) {
       registrarEntregaEnBitacora,
     } = parsed.data;
 
-    const allReservas = await getReservacionesFromDB();
-    const reserva = allReservas.find((r) => r.id === id);
+    // Leer únicamente la reservación objetivo por ID (sin escanear toda la tabla ni vencerla
+    // antes de procesar la acción del administrador, permitiendo entregas/reprogramaciones tardías).
+    const reserva = await getReservacionByIdFromDB(id);
     if (!reserva) {
       return NextResponse.json(
         { success: false, message: `No se encontró la reservación con ID "${id}".` },
@@ -283,17 +295,25 @@ export async function PUT(req: NextRequest) {
         const targetEnd = (horaFin ?? reserva.horaFin).slice(0, 5);
         const targetStartMin = timeToMinutes(targetStart);
         const targetEndMin = timeToMinutes(targetEnd);
+        const sameDayReservas = await getReservacionesByDateFromDB(targetFecha);
+        const now = new Date();
 
         const isCategoryMatch = (eqCat: string) => {
           const eqCatNorm = normalizeStr(eqCat);
           return eqCatNorm.includes(catNorm) || (catNorm !== '' && catNorm.includes(eqCatNorm));
         };
         const hasConflictInMemory = (eqId: string) =>
-          allReservas.some((r) => {
+          sameDayReservas.some((r) => {
             if (r.id === id) return false;
             if (r.equipoId !== eqId) return false;
             if (r.estado !== 'Aprobada' && r.estado !== 'En uso') return false;
             if (r.fechaUso !== targetFecha) return false;
+            if (
+              r.estado === 'Aprobada' &&
+              isMexicoDateTimePast(r.fechaUso, r.horaFin, now, RESERVACION_EXPIRATION_GRACE_MINUTES)
+            ) {
+              return false;
+            }
             return (
               targetStartMin < timeToMinutes(r.horaFin) &&
               timeToMinutes(r.horaInicio) < targetEndMin

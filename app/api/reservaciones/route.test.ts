@@ -1414,4 +1414,118 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
     );
     expect(blockedSpaceApprove.status).toBe(409);
   });
+
+  it('permite editar notas de una reservación Aprobada aunque el equipo tenga un préstamo vencido, y respeta el margen de tolerancia de 15 minutos sin vencer antes de PUT', async () => {
+    const today = getMexicoTodayYmd();
+    const inThreeDays = addDaysToYmd(today, 3);
+
+    // 1. Reservación ya Aprobada para dentro de 3 días mientras el equipo tiene un préstamo vencido
+    state.equipos[0].estado = 'En uso';
+    state.reservaciones[0].estado = 'Aprobada';
+    state.reservaciones[0].fecha_uso = inThreeDays;
+    state.bitacora_uso = [
+      {
+        id: 'bit-vencido-notas',
+        equipo_id: 'vr-01',
+        estado_prestamo: 'Activo',
+        fecha_entrega: new Date(Date.now() - 5 * 3600_000).toISOString(),
+        fecha_devolucion_estimada: new Date(Date.now() - 2 * 3600_000).toISOString(),
+      },
+    ];
+
+    // Editar SOLO observaciones (sin cambiar fecha/hora/equipo) -> 200 OK
+    const editNotesOnly = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'res-1',
+          estado: 'Aprobada',
+          observacionesAdmin: 'Confirmar retorno del préstamo previo antes de entregar.',
+        }),
+      })
+    );
+    expect(editNotesOnly.status).toBe(200);
+
+    // 2. Reservación de hoy cuya hora_fin pasó hace 5 minutos (dentro de los 15 min de tolerancia):
+    // ni GET la vence ni PUT la vence antes de procesarla
+    const fiveMinAgo = new Date(Date.now() - 5 * 60_000);
+    const ninetyMinAgo = new Date(Date.now() - 90 * 60_000);
+    const fmtMx = (d: Date) =>
+      new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'America/Mexico_City',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+      }).format(d);
+    const startHm = fmtMx(ninetyMinAgo);
+    const endHm = fmtMx(fiveMinAgo);
+
+    if (startHm < endHm) {
+      state.bitacora_uso = [];
+      state.equipos[0].estado = 'Reservado';
+      state.reservaciones = [
+        {
+          id: 'res-tolerancia',
+          folio: 'RES-TOL-1',
+          tipo: 'equipo',
+          categoria_id: 'realidad-virtual',
+          equipo_id: 'vr-01',
+          codigo_plai_asignado: '5151000013-1',
+          usuario_keycloak_id: 'kc-usr-1',
+          usuario_nombre: 'Usuario Puntualidad',
+          usuario_email: 'uno@plai.mx',
+          fecha_uso: today,
+          hora_inicio: startHm,
+          hora_fin: endHm,
+          actividad: 'Llegada con 5 min de retraso',
+          estado: 'Aprobada',
+        },
+      ];
+
+      const getDuringGrace = await GET();
+      expect(getDuringGrace.status).toBe(200);
+      expect(state.reservaciones[0].estado).toBe('Aprobada');
+
+      const deliverDuringGrace = await PUT(
+        new NextRequest('http://localhost:3000/api/reservaciones', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: 'res-tolerancia',
+            estado: 'En uso',
+            registrarEntregaEnBitacora: true,
+          }),
+        })
+      );
+      expect(deliverDuringGrace.status).toBe(200);
+      expect(state.reservaciones[0].estado).toBe('En uso');
+    }
+
+    // 3. Usuario estándar en GET /api/reservaciones no dispara vencimientos globales
+    state.reservaciones = [
+      {
+        id: 'res-otro-vencida',
+        folio: 'RES-OTRO-OLD',
+        tipo: 'equipo',
+        categoria_id: 'realidad-virtual',
+        equipo_id: 'vr-01',
+        codigo_plai_asignado: '5151000013-1',
+        usuario_keycloak_id: 'kc-otro',
+        usuario_nombre: 'Otro Usuario',
+        usuario_email: 'otro@plai.mx',
+        fecha_uso: '2026-11-10',
+        hora_inicio: '09:00',
+        hora_fin: '11:00',
+        actividad: 'Otra reserva vieja',
+        estado: 'Aprobada',
+      },
+    ];
+    getServerSessionMock.mockResolvedValueOnce({
+      user: { id: 'kc-usr-1', name: 'Usuario Uno', email: 'uno@plai.mx', role: 'usuario' },
+    });
+    const userGet = await GET();
+    expect(userGet.status).toBe(200);
+    expect(state.reservaciones[0].estado).toBe('Aprobada');
+  });
 });

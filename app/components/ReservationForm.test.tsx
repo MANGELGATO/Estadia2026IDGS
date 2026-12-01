@@ -109,7 +109,7 @@ describe('ReservationForm', () => {
     });
 
     render(<ReservationForm device={device} onClose={() => {}} />);
-    fireEvent.change(document.getElementById('res-date')!, { target: { value: '2026-12-05' } });
+    fireEvent.change(document.getElementById('res-date')!, { target: { value: '2026-12-07' } });
     fireEvent.change(document.getElementById('res-start')!, { target: { value: '10:00' } });
     fireEvent.change(document.getElementById('res-end')!, { target: { value: '11:30' } });
     fireEvent.change(document.getElementById('res-activity')!, { target: { value: 'Práctica VR' } });
@@ -120,5 +120,17 @@ describe('ReservationForm', () => {
     expect(alertBanner).toHaveTextContent(/folio oficial/i);
     expect(screen.queryByText(/Folio Oficial:/i)).not.toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it('rechaza fechas en fin de semana y horarios fuera de 09:00 a 19:00 hrs', () => {
+    render(<ReservationForm device={device} onClose={() => {}} />);
+    // 2026-12-05 es sábado
+    fireEvent.change(document.getElementById('res-date')!, { target: { value: '2026-12-05' } });
+    expect(screen.getByRole('alert')).toHaveTextContent(/lunes a viernes/i);
+
+    // 2026-12-07 es lunes; probar horario fuera de 09:00-19:00
+    fireEvent.change(document.getElementById('res-date')!, { target: { value: '2026-12-07' } });
+    fireEvent.change(document.getElementById('res-start')!, { target: { value: '08:00' } });
+    expect(screen.getByRole('alert')).toHaveTextContent(/09:00 a 19:00/i);
   });
 });

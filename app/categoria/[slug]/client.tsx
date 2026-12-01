@@ -130,11 +130,13 @@ export default function CategoryPage({ params }: { params: Promise<{ slug: strin
 
   const devices = allDevices.filter(d => d.category === deviceCategory);
 
-  // Identificar explícitamente impresoras 3D (por `deviceType === 'Impresora 3D'` o nombre/modelo de impresora,
-  // excluyendo escáneres, fresadoras, tornos o módulos láser de Fabricación digital).
+  // Identificar explícitamente impresoras 3D (por `deviceType === 'Impresora 3D'`, o por nombre/modelo
+  // cuando `deviceType` esté vacío o siga en el valor por defecto "Estándar" en bases con datos previos;
+  // excluye escáneres, fresadoras, tornos o módulos láser de Fabricación digital).
   const is3DPrinterDevice = (d: DeviceItem): boolean => {
-    if (d.deviceType) {
-      return d.deviceType === 'Impresora 3D';
+    const normalizedType = (d.deviceType || '').trim();
+    if (normalizedType && normalizedType !== 'Estándar') {
+      return normalizedType === 'Impresora 3D';
     }
     const text = `${d.name} ${d.model}`.toLowerCase();
     return (

@@ -13,7 +13,12 @@ import {
 import { DirectusError } from '../../../lib/directus';
 import { requireSession, isStaffRole } from '../../../lib/authGuard';
 import { generateEntityId, generateFolio } from '../../../lib/folio';
-import { addDaysToYmd, getMexicoNowHm, getMexicoTodayYmd } from '../../../lib/dateMexico';
+import {
+  addDaysToYmd,
+  getMexicoNowHm,
+  getMexicoTodayYmd,
+  isMexicoWeekendYmd,
+} from '../../../lib/dateMexico';
 import {
   checkRateLimit,
   getClientIp,
@@ -83,6 +88,17 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (isMexicoWeekendYmd(parsed.data.date)) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: 'El laboratorio atiende de lunes a viernes. Selecciona un día hábil.',
+          errors: { date: ['Las reservaciones solo están disponibles de lunes a viernes.'] },
+        },
+        { status: 400 }
+      );
+    }
+
     if (parsed.data.date === todayMexico && parsed.data.startTime < getMexicoNowHm()) {
       return NextResponse.json(
         {
@@ -111,9 +127,27 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const LAB_OPENING_MINUTES = 9 * 60; // 09:00
+    const LAB_CLOSING_MINUTES = 19 * 60; // 19:00
+    const startMinutes = timeToMinutes(parsed.data.startTime);
+    const endMinutes = timeToMinutes(parsed.data.endTime);
+
+    if (startMinutes < LAB_OPENING_MINUTES || endMinutes > LAB_CLOSING_MINUTES) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: 'El horario de atención del laboratorio es de lunes a viernes de 09:00 a 19:00 hrs.',
+          errors: {
+            startTime: ['El horario de atención para préstamos es de 09:00 a 19:00 hrs.'],
+            endTime: ['La hora de fin no puede exceder las 19:00 hrs.'],
+          },
+        },
+        { status: 400 }
+      );
+    }
+
     const maxReservationHours = Math.max(1, Number(sysConfig.maxReservationHours || 2));
-    const durationMinutes =
-      timeToMinutes(parsed.data.endTime) - timeToMinutes(parsed.data.startTime);
+    const durationMinutes = endMinutes - startMinutes;
     if (durationMinutes <= 0 || durationMinutes > maxReservationHours * 60) {
       return NextResponse.json(
         {

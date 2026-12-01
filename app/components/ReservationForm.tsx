@@ -18,7 +18,7 @@ import {
   AlertCircle 
 } from 'lucide-react';
 import PrivacyPolicyModal from './PrivacyPolicyModal';
-import { addDaysToYmd, getMexicoTodayYmd } from '../../lib/dateMexico';
+import { addDaysToYmd, getMexicoTodayYmd, isMexicoWeekendYmd } from '../../lib/dateMexico';
 import { fetchPublicSystemConfig } from '../../lib/publicConfigClient';
 
 interface Props {
@@ -70,6 +70,11 @@ export default function ReservationForm({ device, onClose }: Props) {
   const handleEndTimeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const newEnd = e.target.value;
     if (startTime && newEnd) {
+      if (startTime < '09:00' || newEnd > '19:00') {
+        setTimeError('El horario de atención del laboratorio es de 09:00 a 19:00 hrs (lunes a viernes).');
+        setEndTime('');
+        return;
+      }
       const result = validateTimeRange(startTime, newEnd, maxReservationHours * 60);
       if (!result.valid) {
         setTimeError(
@@ -87,12 +92,21 @@ export default function ReservationForm({ device, onClose }: Props) {
 
   const setDuration = (hours: number, minutes: number = 0) => {
     if (!startTime) return;
+    if (startTime < '09:00') {
+      setTimeError('El horario de atención del laboratorio es de 09:00 a 19:00 hrs (lunes a viernes).');
+      setEndTime('');
+      return;
+    }
     const [hStr, mStr] = startTime.split(':');
     const startTotal = parseInt(hStr, 10) * 60 + parseInt(mStr, 10);
     const endTotal = startTotal + hours * 60 + minutes;
     const endH = Math.floor(endTotal / 60);
     const endM = endTotal % 60;
-    if (endH >= 24) return;
+    if (endTotal > 19 * 60) {
+      setTimeError('La hora de fin no puede exceder las 19:00 hrs (cierre del laboratorio).');
+      setEndTime('');
+      return;
+    }
     const formattedEnd = `${String(endH).padStart(2, '0')}:${String(endM).padStart(2, '0')}`;
     const validation = validateTimeRange(startTime, formattedEnd, maxReservationHours * 60);
     if (validation.valid) {
@@ -117,8 +131,19 @@ export default function ReservationForm({ device, onClose }: Props) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setIsSubmitting(true);
     setServerError(null);
+
+    if (!date || isMexicoWeekendYmd(date)) {
+      setServerError('El laboratorio atiende de lunes a viernes. Selecciona un día hábil.');
+      return;
+    }
+
+    if (!startTime || !endTime || startTime < '09:00' || endTime > '19:00') {
+      setTimeError('El horario de atención del laboratorio es de 09:00 a 19:00 hrs (lunes a viernes).');
+      return;
+    }
+
+    setIsSubmitting(true);
 
     try {
       const res = await fetch('/api/reservas', {
@@ -405,7 +430,7 @@ export default function ReservationForm({ device, onClose }: Props) {
 
           <div className="flex flex-1 flex-col gap-[0.45rem]">
             <label className="flex items-center gap-[0.4rem] font-heading text-[0.83rem] font-semibold text-navy [&>svg]:text-plai">
-              <Calendar size={14} /> Fecha de reserva *
+              <Calendar size={14} /> Fecha de reserva (Lun–Vie) *
             </label>
             <input
               type="date"
@@ -415,25 +440,40 @@ export default function ReservationForm({ device, onClose }: Props) {
               min={getMexicoTodayYmd()}
               max={addDaysToYmd(getMexicoTodayYmd(), maxAdvanceDays)}
               value={date}
-              onChange={(e) => setDate(e.target.value)}
+              onChange={(e) => {
+                const nextDate = e.target.value;
+                setDate(nextDate);
+                if (nextDate && isMexicoWeekendYmd(nextDate)) {
+                  setServerError('El laboratorio atiende de lunes a viernes. Selecciona un día hábil.');
+                } else {
+                  setServerError(null);
+                }
+              }}
             />
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex flex-1 flex-col gap-[0.45rem]">
               <label className="flex items-center gap-[0.4rem] font-heading text-[0.83rem] font-semibold text-navy [&>svg]:text-plai">
-                <Clock size={14} /> Hora de inicio *
+                <Clock size={14} /> Hora de inicio (09:00–19:00) *
               </label>
               <input 
                 type="time" 
                 className="w-full rounded-[0.65rem] border-[1.5px] border-black/[0.08] bg-white px-4 py-[0.7rem] font-body text-[0.9rem] text-navy outline-none transition-all duration-[250ms] focus:border-plai focus:ring-2 focus:ring-plai/10" 
                 required 
                 id="res-start"
+                min="09:00"
+                max="18:30"
                 value={startTime}
                 onChange={(e) => {
-                  setStartTime(e.target.value);
+                  const val = e.target.value;
+                  setStartTime(val);
                   setEndTime('');
-                  setTimeError(null);
+                  if (val && (val < '09:00' || val >= '19:00')) {
+                    setTimeError('El horario de atención del laboratorio es de 09:00 a 19:00 hrs (lunes a viernes).');
+                  } else {
+                    setTimeError(null);
+                  }
                 }}
               />
             </div>
@@ -446,6 +486,8 @@ export default function ReservationForm({ device, onClose }: Props) {
                 className="w-full rounded-[0.65rem] border-[1.5px] border-black/[0.08] bg-white px-4 py-[0.7rem] font-body text-[0.9rem] text-navy outline-none transition-all duration-[250ms] focus:border-plai focus:ring-2 focus:ring-plai/10 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:opacity-60" 
                 required 
                 id="res-end"
+                min="09:00"
+                max="19:00"
                 value={endTime}
                 onChange={handleEndTimeChange}
                 disabled={!startTime}

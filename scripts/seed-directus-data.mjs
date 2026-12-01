@@ -38,9 +38,10 @@ const headers = {
 
 const col = (name) => `${PREFIX}${name}`;
 
-async function existsById(collectionName, id) {
+async function findExistingById(collectionName, id, fields = 'id') {
   const url = new URL(`${DIRECTUS_URL}/items/${encodeURIComponent(col(collectionName))}`);
   url.searchParams.set('filter[id][_eq]', String(id));
+  url.searchParams.set('fields', fields);
   url.searchParams.set('limit', '1');
 
   const res = await fetch(url.toString(), { method: 'GET', headers });
@@ -49,11 +50,40 @@ async function existsById(collectionName, id) {
     throw new Error(`Error al consultar ${col(collectionName)}/${id} (HTTP ${res.status}): ${body}`);
   }
   const json = await res.json();
-  return Array.isArray(json.data) && json.data.length > 0;
+  return Array.isArray(json.data) && json.data.length > 0 ? json.data[0] : null;
 }
 
 async function seedIfMissing(collectionName, record) {
-  if (await existsById(collectionName, record.id)) {
+  const existing = await findExistingById(
+    collectionName,
+    record.id,
+    collectionName === 'equipos' ? 'id,tipo_equipo' : 'id'
+  );
+  if (existing) {
+    // En ambientes con datos previos donde `tipo_equipo` quedó con el valor por defecto "Estándar",
+    // actualizar únicamente `tipo_equipo` sin tocar estado, ubicación ni otros campos operativos.
+    if (
+      collectionName === 'equipos' &&
+      record.tipo_equipo &&
+      record.tipo_equipo !== 'Estándar' &&
+      (!existing.tipo_equipo || existing.tipo_equipo === 'Estándar')
+    ) {
+      const patchRes = await fetch(
+        `${DIRECTUS_URL}/items/${encodeURIComponent(col(collectionName))}/${encodeURIComponent(record.id)}`,
+        {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({ tipo_equipo: record.tipo_equipo }),
+        }
+      );
+      if (!patchRes.ok) {
+        const body = await patchRes.text();
+        throw new Error(
+          `Error al actualizar tipo_equipo en ${col(collectionName)}/${record.id} HTTP ${patchRes.status}: ${body}`
+        );
+      }
+      return 'updated';
+    }
     return 'skipped';
   }
 
@@ -271,13 +301,16 @@ function loadOfficialCatalogFromMockData() {
 
 async function seedCollection(name, records) {
   let created = 0;
+  let updated = 0;
   let skipped = 0;
   for (const rec of records) {
     const status = await seedIfMissing(name, rec);
     if (status === 'created') created += 1;
+    else if (status === 'updated') updated += 1;
     else skipped += 1;
   }
-  console.log(`  [${col(name)}] ${created} creados, ${skipped} ya existían (total: ${records.length})`);
+  const updatedText = updated > 0 ? `, ${updated} actualizados (tipo_equipo)` : '';
+  console.log(`  [${col(name)}] ${created} creados${updatedText}, ${skipped} ya existían (total: ${records.length})`);
 }
 
 async function main() {

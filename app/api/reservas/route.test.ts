@@ -2,8 +2,29 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { POST } from './route';
 import { NextRequest } from 'next/server';
 import { rateLimiter, RATE_LIMIT_MUTATION } from '../../../lib/rateLimit';
-import { addDaysToYmd, getMexicoTodayYmd } from '../../../lib/dateMexico';
+import {
+  addDaysToYmd,
+  getMexicoTodayYmd,
+  getNextMexicoBusinessDayYmd,
+  isMexicoWeekendYmd,
+} from '../../../lib/dateMexico';
 import * as nextAuth from 'next-auth';
+
+function getFutureBusinessDay(minDaysAhead = 1): string {
+  let candidate = addDaysToYmd(getMexicoTodayYmd(), minDaysAhead);
+  while (isMexicoWeekendYmd(candidate)) {
+    candidate = addDaysToYmd(candidate, 1);
+  }
+  return candidate;
+}
+
+function getNextWeekendDay(): string {
+  let candidate = addDaysToYmd(getMexicoTodayYmd(), 1);
+  while (!isMexicoWeekendYmd(candidate)) {
+    candidate = addDaysToYmd(candidate, 1);
+  }
+  return candidate;
+}
 
 let mockMaxReservationHours = 2;
 let mockEquiposStatus = 'Disponible';
@@ -92,7 +113,7 @@ describe('POST /api/reservas Route Handler', () => {
   });
 
   it('procesa una reservación válida y responde con código 201', async () => {
-    const validDate = addDaysToYmd(getMexicoTodayYmd(), 2);
+    const validDate = getFutureBusinessDay(2);
     const payload = {
       deviceId: 'vr-01',
       userName: 'Laura Martinez',
@@ -187,7 +208,7 @@ describe('POST /api/reservas Route Handler', () => {
   });
 
   it('respeta maxReservationHours configurado en Directus (tanto <= 2 h como > 2 h)', async () => {
-    const validDate = addDaysToYmd(getMexicoTodayYmd(), 2);
+    const validDate = getFutureBusinessDay(2);
     const threeHourBody = {
       deviceId: 'vr-01',
       userName: 'Laura Martinez',
@@ -222,7 +243,7 @@ describe('POST /api/reservas Route Handler', () => {
   });
 
   it('rechaza peticiones con código 429 cuando un cliente excede el rate limit normativo', async () => {
-    const validDate = addDaysToYmd(getMexicoTodayYmd(), 3);
+    const validDate = getFutureBusinessDay(3);
     const payload = {
       deviceId: 'vr-01',
       userName: 'Carlos Gomez',
@@ -265,7 +286,7 @@ describe('POST /api/reservas Route Handler', () => {
   });
 
   it('rechaza con 400 un deviceId inexistente o un equipo Fuera de servicio / No disponible', async () => {
-    const validDate = addDaysToYmd(getMexicoTodayYmd(), 2);
+    const validDate = getFutureBusinessDay(2);
 
     const unknownDeviceRes = await POST(
       new NextRequest('http://localhost:3000/api/reservas', {
@@ -304,7 +325,7 @@ describe('POST /api/reservas Route Handler', () => {
   });
 
   it('permite solicitar horario con Pendiente de otro usuario, bloquea duplicados propios y reservas Aprobadas, y permite reservar equipo En uso para fechas futuras', async () => {
-    const validDate = addDaysToYmd(getMexicoTodayYmd(), 2);
+    const validDate = getFutureBusinessDay(2);
     // Una solicitud Pendiente de otro usuario NO debe bloquear el horario a terceros
     mockExistingReservas = [
       {
@@ -379,7 +400,7 @@ describe('POST /api/reservas Route Handler', () => {
         body: JSON.stringify({
           deviceId: 'vr-01',
           userName: 'Laura Martinez',
-          date: addDaysToYmd(getMexicoTodayYmd(), 4),
+          date: getFutureBusinessDay(4),
           startTime: '10:00',
           endTime: '11:30',
           activity: 'Práctica futura en equipo prestado hoy',
@@ -420,5 +441,61 @@ describe('POST /api/reservas Route Handler', () => {
     const json = await onBehalfRes.json();
     expect(json.data.reserva.usuarioEmail).toBe('invitado@alumno.udg.mx');
     expect(json.data.reserva.usuarioId).toBeUndefined();
+  });
+
+  it('rechaza fines de semana y horarios fuera de 09:00-19:00 en servidor con 400', async () => {
+    const weekendDate = getNextWeekendDay();
+    const weekdayDate = getNextMexicoBusinessDayYmd();
+
+    const weekendRes = await POST(
+      new NextRequest('http://localhost:3000/api/reservas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'vr-01',
+          userName: 'Laura Martinez',
+          date: weekendDate,
+          startTime: '10:00',
+          endTime: '11:00',
+          activity: 'Práctica en fin de semana',
+          acceptPrivacy: true,
+        }),
+      })
+    );
+    expect(weekendRes.status).toBe(400);
+
+    const tooEarlyRes = await POST(
+      new NextRequest('http://localhost:3000/api/reservas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'vr-01',
+          userName: 'Laura Martinez',
+          date: weekdayDate,
+          startTime: '08:00',
+          endTime: '09:30',
+          activity: 'Antes de apertura',
+          acceptPrivacy: true,
+        }),
+      })
+    );
+    expect(tooEarlyRes.status).toBe(400);
+
+    const tooLateRes = await POST(
+      new NextRequest('http://localhost:3000/api/reservas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'vr-01',
+          userName: 'Laura Martinez',
+          date: weekdayDate,
+          startTime: '18:00',
+          endTime: '19:30',
+          activity: 'Después del cierre',
+          acceptPrivacy: true,
+        }),
+      })
+    );
+    expect(tooLateRes.status).toBe(400);
   });
 });

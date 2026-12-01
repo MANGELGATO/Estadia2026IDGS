@@ -25,8 +25,8 @@ import { getMexicoTodayYmd } from '../../../lib/dateMexico';
 interface EspacioOption {
   id: string;
   nombre: string;
-  capacidad?: string;
-  disponible?: boolean;
+  capacidad?: number;
+  estado?: 'Disponible' | 'Ocupado' | 'Mantenimiento';
 }
 
 export default function AgendarCursoPage({ params }: { params: Promise<{ type: string }> }) {
@@ -46,7 +46,7 @@ export default function AgendarCursoPage({ params }: { params: Promise<{ type: s
       .then((json) => {
         if (active && json?.success && Array.isArray(json.data)) {
           setEspacios(
-            (json.data as EspacioOption[]).filter((sp) => sp.disponible !== false)
+            (json.data as EspacioOption[]).filter((sp) => sp.estado === 'Disponible')
           );
         }
       })
@@ -94,6 +94,14 @@ export default function AgendarCursoPage({ params }: { params: Promise<{ type: s
     const comentarios = (fd.get('comentarios') as string) || '';
     const espacioId = ((fd.get('espacioId') as string) || '').trim();
     const selectedSpace = espacioId ? espacios.find((sp) => sp.id === espacioId) : undefined;
+
+    if (selectedSpace?.capacidad && asistentes > selectedSpace.capacidad) {
+      setErrorMsg(
+        `El espacio "${selectedSpace.nombre}" tiene capacidad máxima para ${selectedSpace.capacidad} personas y solicitaste ${asistentes}.`
+      );
+      setIsSubmitting(false);
+      return;
+    }
 
     try {
       const res = await fetch('/api/cursos', {
@@ -364,7 +372,7 @@ export default function AgendarCursoPage({ params }: { params: Promise<{ type: s
                     <option value="">Instalaciones generales PLAi (todo el laboratorio)</option>
                     {espacios.map((sp) => (
                       <option key={sp.id} value={sp.id}>
-                        {sp.nombre}{sp.capacidad ? ` (${sp.capacidad})` : ''}
+                        {sp.nombre}{sp.capacidad ? ` (máx. ${sp.capacidad} personas)` : ''}
                       </option>
                     ))}
                   </select>

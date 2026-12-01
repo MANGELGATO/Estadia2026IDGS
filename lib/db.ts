@@ -971,6 +971,18 @@ export async function insertBitacoraEntregaInDB(
         `El equipo entregado (${item.codigoPlai}) no coincide con el equipo asignado a la reservación ${linkedReserva.folio} (${linkedReserva.codigo_plai_asignado || linkedReserva.equipo_id}). Entrega el equipo asignado o reasígnalo primero en Reservaciones.`
       );
     }
+
+    const scheduledDate = String(linkedReserva.fecha_uso || '').split('T')[0];
+    if (scheduledDate && /^\d{4}-\d{2}-\d{2}$/.test(scheduledDate)) {
+      const todayMexico = getMexicoTodayYmd();
+      if (scheduledDate !== todayMexico) {
+        throw new EquipoStateConflictError(
+          scheduledDate > todayMexico
+            ? `Solo se puede entregar el equipo el día programado de la reservación (${scheduledDate}). Si deseas entregarlo hoy, primero actualiza la fecha de la reservación.`
+            : `No se puede registrar la entrega de una reservación con fecha pasada (${scheduledDate}).`
+        );
+      }
+    }
   }
 
   let previousEquipoEstado: DeviceItem['status'] | null = null;
@@ -1234,7 +1246,40 @@ interface ReservacionRow {
 }
 
 /**
- * Procesa automáticamente reservaciones cuyo horario ya venció en `America/Mexico_City`:
+ * Margen de tolerancia (minutos después de `hora_fin`) antes de marcar una reservación
+ * como `Vencida` automáticamente, permitiendo entregas o reprogramaciones por llegadas tarde.
+ */
+export const RESERVACION_EXPIRATION_GRACE_MINUTES = 15;
+
+function mapReservacionRow(r: ReservacionRow): ReservacionItem {
+  return {
+    id: r.id,
+    folio: r.folio,
+    tipo: normalizeReservacionTipo(r.tipo),
+    categoriaId: r.categoria_id,
+    equipoId: r.equipo_id || undefined,
+    codigoPlaiAsignado: r.codigo_plai_asignado || undefined,
+    usuarioId: r.usuario_keycloak_id || undefined,
+    usuarioNombre: r.usuario_nombre,
+    usuarioEmail: r.usuario_email,
+    usuarioTelefono: r.usuario_telefono || undefined,
+    usuarioInstitucion: r.usuario_institucion || undefined,
+    fechaUso: String(r.fecha_uso).split('T')[0],
+    horaInicio: String(r.hora_inicio).slice(0, 5),
+    horaFin: String(r.hora_fin).slice(0, 5),
+    actividad: r.actividad,
+    estado: r.estado,
+    accesoriosIncluidos: r.accesorios_incluidos || undefined,
+    condicionSalida: r.condicion_salida || undefined,
+    observacionesAdmin: r.observaciones_admin || undefined,
+    aprobadoPor: r.aprobado_por || undefined,
+    createdAt: r.date_created || undefined,
+  };
+}
+
+/**
+ * Procesa automáticamente reservaciones cuyo horario ya venció en `America/Mexico_City`
+ * (respetando el margen de tolerancia de 15 minutos tras `hora_fin`):
  * - `Pendiente` (cualquier tipo): pasa a `Vencida` (nunca fue aprobada a tiempo) y si es curso pasa a `Cancelado`.
  * - `Aprobada` de `tipo === 'equipo'`: pasa a `Vencida` (no acudió por el equipo) y libera el equipo si aplica.
  * - `Aprobada` de `tipo === 'espacio'` o `tipo === 'curso'`: pasa a `Completada` (y `Finalizado` en `cursos_agenda`)
@@ -1244,10 +1289,13 @@ export async function expireOverdueApprovedReservationsInDB(
   rows: ReservacionRow[]
 ): Promise<number> {
   let expiredCount = 0;
+  const now = new Date();
 
   for (const r of rows) {
     if (r.estado !== 'Aprobada' && r.estado !== 'Pendiente') continue;
-    if (!isMexicoDateTimePast(r.fecha_uso, r.hora_fin)) continue;
+    if (!isMexicoDateTimePast(r.fecha_uso, r.hora_fin, now, RESERVACION_EXPIRATION_GRACE_MINUTES)) {
+      continue;
+    }
 
     const tipo = normalizeReservacionTipo(r.tipo);
 
@@ -1360,20 +1408,43 @@ export async function expireOverdueApprovedReservationsInDB(
   return expiredCount;
 }
 
+export async function getReservacionByIdFromDB(id: string): Promise<ReservacionItem | null> {
+  const row = await directus.getItemById<ReservacionRow>('reservaciones', id);
+  return row ? mapReservacionRow(row) : null;
+}
+
+export async function getReservacionesByDateFromDB(fechaUso: string): Promise<ReservacionItem[]> {
+  const cleanDate = String(fechaUso || '').split('T')[0];
+  if (!cleanDate) return [];
+  const rows = await directus.getItems<ReservacionRow>('reservaciones', {
+    'filter[fecha_uso][_eq]': cleanDate,
+  });
+  return rows.map(mapReservacionRow);
+}
+
 export async function getReservacionesFromDB(
   filterByEmail?: string,
-  filterByUserId?: string
+  filterByUserId?: string,
+  options?: { expireOverdue?: boolean }
 ): Promise<ReservacionItem[]> {
   const params: Record<string, string | number> = { sort: '-date_created' };
   const normalizedEmail = filterByEmail?.trim().toLowerCase();
   const normalizedUserId = filterByUserId?.trim();
 
-  if (normalizedEmail && !normalizedUserId) {
-    params['filter[usuario_email][_icontains]'] = normalizedEmail;
+  if (normalizedEmail && normalizedUserId) {
+    params['filter[_or][0][usuario_keycloak_id][_eq]'] = normalizedUserId;
+    params['filter[_or][1][usuario_email][_eq]'] = normalizedEmail;
+  } else if (normalizedEmail) {
+    params['filter[usuario_email][_eq]'] = normalizedEmail;
+  } else if (normalizedUserId) {
+    params['filter[usuario_keycloak_id][_eq]'] = normalizedUserId;
   }
 
   const rows = await directus.getItems<ReservacionRow>('reservaciones', params);
-  await expireOverdueApprovedReservationsInDB(rows);
+  const shouldExpire = options?.expireOverdue ?? !(normalizedEmail || normalizedUserId);
+  if (shouldExpire) {
+    await expireOverdueApprovedReservationsInDB(rows);
+  }
 
   const filtered =
     normalizedEmail || normalizedUserId
@@ -1388,29 +1459,7 @@ export async function getReservacionesFromDB(
         })
       : rows;
 
-  return filtered.map((r) => ({
-    id: r.id,
-    folio: r.folio,
-    tipo: normalizeReservacionTipo(r.tipo),
-    categoriaId: r.categoria_id,
-    equipoId: r.equipo_id || undefined,
-    codigoPlaiAsignado: r.codigo_plai_asignado || undefined,
-    usuarioId: r.usuario_keycloak_id || undefined,
-    usuarioNombre: r.usuario_nombre,
-    usuarioEmail: r.usuario_email,
-    usuarioTelefono: r.usuario_telefono || undefined,
-    usuarioInstitucion: r.usuario_institucion || undefined,
-    fechaUso: String(r.fecha_uso).split('T')[0],
-    horaInicio: String(r.hora_inicio).slice(0, 5),
-    horaFin: String(r.hora_fin).slice(0, 5),
-    actividad: r.actividad,
-    estado: r.estado,
-    accesoriosIncluidos: r.accesorios_incluidos || undefined,
-    condicionSalida: r.condicion_salida || undefined,
-    observacionesAdmin: r.observaciones_admin || undefined,
-    aprobadoPor: r.aprobado_por || undefined,
-    createdAt: r.date_created || undefined,
-  }));
+  return filtered.map(mapReservacionRow);
 }
 
 export async function insertReservacionInDB(item: ReservacionItem): Promise<boolean> {
@@ -1527,7 +1576,20 @@ export async function updateReservacionInDB(
 
   // 1. Validar y aplicar transición de estado del equipo ANTES de guardar la reservación
   if (requiresEquipment && nextEstado && targetEquipoId) {
-    if (nextEstado === 'Aprobada' || nextEstado === 'En uso') {
+    const existingFechaUso = String(existing.fecha_uso ?? '').split('T')[0];
+    const existingHoraInicio = String(existing.hora_inicio ?? '10:00').slice(0, 5);
+    const existingHoraFin = String(existing.hora_fin ?? '12:00').slice(0, 5);
+    const isTransitioningToAprobada = prevEstado !== 'Aprobada' && nextEstado === 'Aprobada';
+    const scheduleOrDeviceChanged =
+      effectiveFechaUso !== existingFechaUso ||
+      effectiveHoraInicio !== existingHoraInicio ||
+      effectiveHoraFin !== existingHoraFin ||
+      (existing.equipo_id ?? undefined) !== targetEquipoId;
+
+    if (
+      (nextEstado === 'Aprobada' && (isTransitioningToAprobada || scheduleOrDeviceChanged)) ||
+      nextEstado === 'En uso'
+    ) {
       const overlappingEq = await findOverlappingEquipmentReservationInDB({
         equipoId: targetEquipoId,
         fechaUso: effectiveFechaUso,
@@ -1544,17 +1606,22 @@ export async function updateReservacionInDB(
     }
 
     if (nextEstado === 'Aprobada') {
-      // Validar SIEMPRE contra préstamos activos (incluso al editar horario de una reserva ya Aprobada)
-      const overlappingLoan = await findOverlappingActiveBitacoraLoanInDB({
-        equipoId: targetEquipoId,
-        fechaUso: effectiveFechaUso,
-        horaInicio: effectiveHoraInicio,
-        horaFin: effectiveHoraFin,
-      });
-      if (overlappingLoan) {
-        throw new EquipoStateConflictError(
-          'El equipo seleccionado tiene un préstamo activo o vencido en bitácora que impide aprobar ese horario.'
-        );
+      // Solo validar contra préstamos activos/vencidos al aprobar o al cambiar fecha, horario o equipo;
+      // editar únicamente notas/observaciones en una reservación ya Aprobada no debe bloquearse.
+      if (isTransitioningToAprobada || scheduleOrDeviceChanged) {
+        const overlappingLoan = await findOverlappingActiveBitacoraLoanInDB({
+          equipoId: targetEquipoId,
+          fechaUso: effectiveFechaUso,
+          horaInicio: effectiveHoraInicio,
+          horaFin: effectiveHoraFin,
+        });
+        if (overlappingLoan) {
+          throw new EquipoStateConflictError(
+            isTransitioningToAprobada
+              ? 'El equipo seleccionado tiene un préstamo activo o vencido en bitácora que impide aprobar ese horario.'
+              : 'El equipo seleccionado tiene un préstamo activo o vencido en bitácora que impide reprogramar o reasignar este horario.'
+          );
+        }
       }
 
       const alreadyApprovedSameDevice =
