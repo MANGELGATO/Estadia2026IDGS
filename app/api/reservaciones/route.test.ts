@@ -2,7 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
 import { GET, PUT } from './route';
 import * as nextAuth from 'next-auth';
-import { addDaysToYmd, getMexicoTodayYmd, isMexicoWeekendYmd } from '../../../lib/dateMexico';
+import { addDaysToYmd, getMexicoTodayYmd, isMexicoWeekendYmd, mexicoLocalToUtcIso } from '../../../lib/dateMexico';
+import { computeDeliveryEstimatedReturnMs } from '../../../lib/db';
 
 function getFutureBusinessDay(minDaysAhead = 1): string {
   let candidate = addDaysToYmd(getMexicoTodayYmd(), minDaysAhead);
@@ -1515,12 +1516,26 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
       );
       expect(deliverDuringGrace.status).toBe(200);
       expect(state.reservaciones[0].estado).toBe('En uso');
-      // Entrega tardía dentro de tolerancia: la devolución estimada debe calcularse desde
-      // la hora real de entrega (futuro), nunca nacer vencida con la hora_fin original.
+      // Entrega tardía dentro de tolerancia: extensión corta (<= 15 min), nunca nace vencida ni premia con 2 horas
       expect(state.bitacora_uso).toHaveLength(1);
       const estReturnMs = new Date(state.bitacora_uso[0].fecha_devolucion_estimada!).getTime();
-      expect(estReturnMs).toBeGreaterThan(Date.now() + 30 * 60_000);
+      expect(estReturnMs).toBeGreaterThan(Date.now() - 5_000);
+      expect(estReturnMs).toBeLessThanOrEqual(Date.now() + 15 * 60_000 + 5_000);
     }
+
+    // Verificar tope de extensión corta y cierre 19:00 en computeDeliveryEstimatedReturnMs
+    const sampleDay = getFutureBusinessDay(2);
+    const at1210 = new Date(mexicoLocalToUtcIso(sampleDay, '12:10')).getTime();
+    const expected1225 = new Date(mexicoLocalToUtcIso(sampleDay, '12:25')).getTime();
+    expect(computeDeliveryEstimatedReturnMs(sampleDay, '10:00', '12:00', at1210)).toBe(expected1225);
+
+    const at1855 = new Date(mexicoLocalToUtcIso(sampleDay, '18:55')).getTime();
+    const expected1900 = new Date(mexicoLocalToUtcIso(sampleDay, '19:00')).getTime();
+    expect(computeDeliveryEstimatedReturnMs(sampleDay, '17:00', '18:50', at1855)).toBe(expected1900);
+
+    const at1905 = new Date(mexicoLocalToUtcIso(sampleDay, '19:05')).getTime();
+    const expected1920 = new Date(mexicoLocalToUtcIso(sampleDay, '19:20')).getTime();
+    expect(computeDeliveryEstimatedReturnMs(sampleDay, '17:00', '19:00', at1905)).toBe(expected1920);
 
     // 3. Usuario estándar en GET /api/reservaciones:
     //    - no dispara vencimientos globales en Directus (la fila ajena no se muta)

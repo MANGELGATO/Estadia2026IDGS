@@ -1,6 +1,7 @@
 import { directus, DirectusError } from './directus';
 import { generateEntityId } from './folio';
 import { getMexicoTodayYmd, isMexicoDateTimePast, mexicoLocalToUtcIso } from './dateMexico';
+import { LAB_CLOSING_MINUTES, LAB_CLOSING_TIME } from './reservation';
 import { extractMediaFileId, deleteDirectusMediaFile } from './directusMedia';
 import {
   normalizeReservacionTipo,
@@ -977,6 +978,13 @@ export async function insertBitacoraEntregaInDB(
 
     const scheduledDate = String(linkedReserva.fecha_uso || '').split('T')[0];
     if (scheduledDate && /^\d{4}-\d{2}-\d{2}$/.test(scheduledDate)) {
+      if (isReservacionExpired(scheduledDate, linkedReserva.hora_fin)) {
+        const startHm = String(linkedReserva.hora_inicio || '09:00').slice(0, 5);
+        const endHm = String(linkedReserva.hora_fin || '11:00').slice(0, 5);
+        throw new EquipoStateConflictError(
+          `La reservación ${linkedReserva.folio} ya venció (${scheduledDate} ${startHm}–${endHm}); reprográmala a una fecha y horario vigentes antes de entregarla.`
+        );
+      }
       const todayMexico = getMexicoTodayYmd();
       if (scheduledDate !== todayMexico) {
         throw new EquipoStateConflictError(
@@ -1276,10 +1284,18 @@ export function isReservacionExpired(
 }
 
 /**
+ * Extensión máxima de cortesía (en minutos) cuando un equipo se entrega tarde dentro de la
+ * ventana de tolerancia (después de `hora_fin`). Evita premiar llegadas tardías con la
+ * duración completa y evita préstamos que nazcan vencidos o se extiendan tras el cierre.
+ */
+export const LATE_DELIVERY_EXTENSION_MINUTES = 15;
+
+/**
  * Calcula el instante UTC (ms) estimado de devolución al registrar una entrega:
- * - Si se entrega antes de `hora_fin`, respeta la `hora_fin` programada.
- * - Si se entrega tarde dentro de la tolerancia (`nowMs >= endMs`), suma la duración
- *   reservada a la hora real de entrega (`nowMs`) para que el préstamo no nazca vencido.
+ * - Si se entrega antes de `hora_fin`, respeta `hora_fin` (acotada al cierre `19:00`).
+ * - Si se entrega tarde dentro de la tolerancia (`nowMs >= endMs`), otorga una extensión
+ *   corta (`LATE_DELIVERY_EXTENSION_MINUTES = 15 min`, o la duración reservada si fue menor),
+ *   acotada a la hora de cierre (`19:00`) mientras aún no haya cerrado el laboratorio.
  */
 export function computeDeliveryEstimatedReturnMs(
   fechaUso: string,
@@ -1292,12 +1308,26 @@ export function computeDeliveryEstimatedReturnMs(
   const cleanEnd = String(horaFin || '11:00').slice(0, 5);
   const startMs = new Date(mexicoLocalToUtcIso(cleanDate, cleanStart)).getTime();
   const endMs = new Date(mexicoLocalToUtcIso(cleanDate, cleanEnd)).getTime();
+  const closingMs = new Date(mexicoLocalToUtcIso(cleanDate, LAB_CLOSING_TIME)).getTime();
   if (Number.isNaN(endMs)) {
-    return nowMs + 60 * 60_000;
+    return nowMs + LATE_DELIVERY_EXTENSION_MINUTES * 60_000;
   }
   const plannedDurationMs =
-    !Number.isNaN(startMs) && endMs > startMs ? endMs - startMs : 60 * 60_000;
-  return nowMs >= endMs ? nowMs + plannedDurationMs : endMs;
+    !Number.isNaN(startMs) && endMs > startMs
+      ? endMs - startMs
+      : LATE_DELIVERY_EXTENSION_MINUTES * 60_000;
+  if (nowMs < endMs) {
+    return !Number.isNaN(closingMs) ? Math.min(endMs, closingMs) : endMs;
+  }
+  const shortExtensionMs = Math.min(
+    plannedDurationMs,
+    LATE_DELIVERY_EXTENSION_MINUTES * 60_000
+  );
+  const extendedMs = nowMs + shortExtensionMs;
+  if (!Number.isNaN(closingMs) && nowMs < closingMs) {
+    return Math.min(extendedMs, closingMs);
+  }
+  return extendedMs;
 }
 
 function projectEffectiveReservacionEstado(
@@ -2415,7 +2445,7 @@ export function parseCourseTimeRange(rawHora?: string): { horaInicio: string; ho
     const h = Number(hStr);
     const m = Number(mStr);
     const start = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-    const endTotal = Math.min(h * 60 + m + 120, 20 * 60);
+    const endTotal = Math.min(h * 60 + m + 120, LAB_CLOSING_MINUTES);
     const end = `${String(Math.floor(endTotal / 60)).padStart(2, '0')}:${String(endTotal % 60).padStart(2, '0')}`;
     if (end > start) {
       return { horaInicio: start, horaFin: end };

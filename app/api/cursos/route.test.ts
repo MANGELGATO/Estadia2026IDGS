@@ -373,5 +373,22 @@ describe('/api/cursos API Endpoint (privacidad PII y validación Zod)', () => {
       })
     );
     expect(validSpaceRes.status).toBe(201);
+
+    // Una sola hora ("18:00") debe acotarse al cierre operativo 19:00 (18:00-19:00) y aceptarse con 201
+    const singleHourAt18 = await POST(
+      new NextRequest('http://localhost:3000/api/cursos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          solicitanteNombre: 'Usuario Actual',
+          fecha: futureDate,
+          hora: '18:00',
+          titulo: 'Sesión vespertina acotada al cierre',
+          asistentes: 12,
+          acceptPrivacy: true,
+        }),
+      })
+    );
+    expect(singleHourAt18.status).toBe(201);
   });
 });

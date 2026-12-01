@@ -9,6 +9,7 @@ import {
   Mail,
   BookOpen,
   Calendar,
+  Clock,
   Users,
   Briefcase,
   GraduationCap,
@@ -20,7 +21,15 @@ import {
 } from 'lucide-react';
 import { useState, useEffect, use } from 'react';
 import PrivacyPolicyModal from '../../components/PrivacyPolicyModal';
-import { getMexicoTodayYmd } from '../../../lib/dateMexico';
+import {
+  addDaysToYmd,
+  getMexicoNowHm,
+  getMexicoTodayYmd,
+  getNextMexicoBusinessDayYmd,
+  isMexicoWeekendYmd,
+} from '../../../lib/dateMexico';
+import { fetchPublicSystemConfig } from '../../../lib/publicConfigClient';
+import { LAB_CLOSING_TIME, LAB_OPENING_TIME, validateLabSchedule } from '../../../lib/reservation';
 
 interface EspacioOption {
   id: string;
@@ -38,6 +47,11 @@ export default function AgendarCursoPage({ params }: { params: Promise<{ type: s
   const [acceptPrivacy, setAcceptPrivacy] = useState(false);
   const [isPrivacyOpen, setIsPrivacyOpen] = useState(false);
   const [espacios, setEspacios] = useState<EspacioOption[]>([]);
+  const [maxAdvanceDays, setMaxAdvanceDays] = useState<number>(14);
+  const [fecha, setFecha] = useState<string>(() => getNextMexicoBusinessDayYmd());
+  const [horaInicio, setHoraInicio] = useState<string>('10:00');
+  const [horaFin, setHoraFin] = useState<string>('12:00');
+  const [scheduleError, setScheduleError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -51,6 +65,9 @@ export default function AgendarCursoPage({ params }: { params: Promise<{ type: s
         }
       })
       .catch(() => {});
+    fetchPublicSystemConfig().then((cfg) => {
+      if (active) setMaxAdvanceDays(cfg.maxAdvanceDays);
+    });
     return () => {
       active = false;
     };
@@ -60,6 +77,30 @@ export default function AgendarCursoPage({ params }: { params: Promise<{ type: s
   const isInstitucion = resolvedParams.type === 'academica' || resolvedParams.type === 'institucion';
   const isStaff = session?.user?.role === 'admin' || session?.user?.role === 'colaborador';
   const todayMexico = getMexicoTodayYmd();
+  const maxAllowedDate = addDaysToYmd(todayMexico, maxAdvanceDays);
+
+  const validateClientSchedule = (nextFecha: string, nextStart: string, nextEnd: string): string | null => {
+    if (!nextFecha) return 'Selecciona una fecha hábil (lunes a viernes).';
+    if (nextFecha < todayMexico) return 'La fecha no puede ser anterior al día de hoy.';
+    if (isMexicoWeekendYmd(nextFecha)) {
+      return 'El laboratorio atiende de lunes a viernes. Selecciona un día hábil.';
+    }
+    if (nextFecha > maxAllowedDate) {
+      return `Los cursos o visitas solo pueden solicitarse con hasta ${maxAdvanceDays} días de anticipación.`;
+    }
+    const schedule = validateLabSchedule({
+      date: nextFecha,
+      startTime: nextStart,
+      endTime: nextEnd,
+    });
+    if (!schedule.valid) {
+      return schedule.message;
+    }
+    if (nextFecha === todayMexico && nextStart < getMexicoNowHm()) {
+      return 'La hora de inicio ya transcurrió el día de hoy. Selecciona un horario posterior o un día hábil futuro.';
+    }
+    return null;
+  };
 
   const typeLabel = isInstitucion ? 'Institución Académica' : 'Empresa / Privado';
   const description = isInstitucion
@@ -80,6 +121,13 @@ export default function AgendarCursoPage({ params }: { params: Promise<{ type: s
       return;
     }
 
+    const scheduleErr = validateClientSchedule(fecha, horaInicio, horaFin);
+    if (scheduleErr) {
+      setScheduleError(scheduleErr);
+      setErrorMsg(scheduleErr);
+      return;
+    }
+
     setIsSubmitting(true);
     const fd = new FormData(e.currentTarget);
     const solicitanteNombre = (fd.get('solicitanteNombre') as string)?.trim() || session.user.name || '';
@@ -87,7 +135,6 @@ export default function AgendarCursoPage({ params }: { params: Promise<{ type: s
       ? (fd.get('solicitanteEmail') as string)?.trim() || session.user.email || ''
       : session.user.email || '';
     const institucion = (fd.get('institucion') as string)?.trim() || typeLabel;
-    const fecha = (fd.get('fecha') as string) || todayMexico;
     const asistentes = Number(fd.get('asistentes')) || 15;
     const objetivo = (fd.get('objetivo') as string) || 'Taller Tecnológico';
     const materia = (fd.get('materia') as string) || (fd.get('sector') as string) || 'Innovación';
@@ -111,7 +158,7 @@ export default function AgendarCursoPage({ params }: { params: Promise<{ type: s
           titulo: `${objetivo.replace(/_/g, ' ').toUpperCase()} — ${materia}`,
           tipo: `${typeLabel} · ${institucion}`,
           fecha,
-          hora: '10:00 - 13:00',
+          hora: `${horaInicio} - ${horaFin}`,
           lugar: selectedSpace
             ? `${selectedSpace.nombre} · PLAi Ciudad Creativa Digital`
             : 'Laboratorios de Innovación PLAi · Ciudad Creativa Digital',
@@ -354,11 +401,77 @@ export default function AgendarCursoPage({ params }: { params: Promise<{ type: s
                   </div>
                   <div className="flex flex-col gap-2">
                     <label className="flex items-center gap-[0.4rem] font-heading text-[0.9rem] font-bold text-navy [&>svg]:text-plai">
-                      <Calendar size={15} /> Fecha tentativa
+                      <Calendar size={15} /> Fecha tentativa (lunes a viernes)
                     </label>
-                    <input name="fecha" type="date" min={todayMexico} className="rounded-xl border-[1.5px] border-black/[0.08] bg-white px-4 py-[0.8rem] font-body text-[0.95rem] text-navy outline-none transition-all focus:border-plai focus:ring-2 focus:ring-plai/10" required />
+                    <input
+                      name="fecha"
+                      type="date"
+                      min={todayMexico}
+                      max={maxAllowedDate}
+                      value={fecha}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val && isMexicoWeekendYmd(val)) {
+                          setScheduleError('El laboratorio atiende de lunes a viernes. Selecciona un día hábil.');
+                          setFecha('');
+                          return;
+                        }
+                        setFecha(val);
+                        setScheduleError(validateClientSchedule(val, horaInicio, horaFin));
+                      }}
+                      className="rounded-xl border-[1.5px] border-black/[0.08] bg-white px-4 py-[0.8rem] font-body text-[0.95rem] text-navy outline-none transition-all focus:border-plai focus:ring-2 focus:ring-plai/10"
+                      required
+                    />
                   </div>
                 </div>
+
+                <div className="grid grid-cols-1 gap-6 min-[600px]:grid-cols-2">
+                  <div className="flex flex-col gap-2">
+                    <label className="flex items-center gap-[0.4rem] font-heading text-[0.9rem] font-bold text-navy [&>svg]:text-plai">
+                      <Clock size={15} /> Hora de inicio ({LAB_OPENING_TIME} – {LAB_CLOSING_TIME})
+                    </label>
+                    <input
+                      name="horaInicio"
+                      type="time"
+                      min={LAB_OPENING_TIME}
+                      max="18:30"
+                      value={horaInicio}
+                      onChange={(e) => {
+                        const nextStart = e.target.value;
+                        setHoraInicio(nextStart);
+                        setScheduleError(validateClientSchedule(fecha, nextStart, horaFin));
+                      }}
+                      className="rounded-xl border-[1.5px] border-black/[0.08] bg-white px-4 py-[0.8rem] font-body text-[0.95rem] text-navy outline-none transition-all focus:border-plai focus:ring-2 focus:ring-plai/10"
+                      required
+                    />
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <label className="flex items-center gap-[0.4rem] font-heading text-[0.9rem] font-bold text-navy [&>svg]:text-plai">
+                      <Clock size={15} /> Hora de fin ({LAB_OPENING_TIME} – {LAB_CLOSING_TIME})
+                    </label>
+                    <input
+                      name="horaFin"
+                      type="time"
+                      min="09:30"
+                      max={LAB_CLOSING_TIME}
+                      value={horaFin}
+                      onChange={(e) => {
+                        const nextEnd = e.target.value;
+                        setHoraFin(nextEnd);
+                        setScheduleError(validateClientSchedule(fecha, horaInicio, nextEnd));
+                      }}
+                      className="rounded-xl border-[1.5px] border-black/[0.08] bg-white px-4 py-[0.8rem] font-body text-[0.95rem] text-navy outline-none transition-all focus:border-plai focus:ring-2 focus:ring-plai/10"
+                      required
+                    />
+                  </div>
+                </div>
+
+                {scheduleError && (
+                  <p className="-mt-3 flex items-center gap-1.5 text-xs font-semibold text-red-600">
+                    <AlertCircle size={14} className="shrink-0" />
+                    {scheduleError}
+                  </p>
+                )}
 
                 <div className="flex flex-col gap-2">
                   <label className="flex items-center gap-[0.4rem] font-heading text-[0.9rem] font-bold text-navy [&>svg]:text-plai">

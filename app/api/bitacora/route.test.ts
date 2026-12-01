@@ -25,6 +25,8 @@ interface MockReserva {
   codigo_plai_asignado: string | null;
   usuario_email: string;
   fecha_uso?: string;
+  hora_inicio?: string;
+  hora_fin?: string;
   estado: string;
 }
 
@@ -570,6 +572,54 @@ describe('/api/bitacora — Entregas y devoluciones seguras', () => {
         })
       );
       expect(res.status).toBe(409);
+      expect(state.equipos.find((e) => e.id === 'eq-x')?.estado).toBe('Reservado');
+      expect(state.bitacora_uso).toHaveLength(0);
+    });
+
+    it('rechaza con 409 la entrega manual desde Bitácora si la reservación de hoy ya venció (hora_fin + 15 min)', async () => {
+      // Construir una reservación que concluyó hace 45 minutos (fuera de los 15 min de tolerancia)
+      const fortyFiveMinAgo = new Date(Date.now() - 45 * 60_000);
+      const twoHoursAgo = new Date(Date.now() - 120 * 60_000);
+      const fmtMx = (d: Date) =>
+        new Intl.DateTimeFormat('en-GB', {
+          timeZone: 'America/Mexico_City',
+          hour: '2-digit',
+          minute: '2-digit',
+          hourCycle: 'h23',
+        }).format(d);
+      const expiredDate = getMexicoTodayYmd(fortyFiveMinAgo);
+      const expiredStart = fmtMx(twoHoursAgo);
+      const expiredEnd = fmtMx(fortyFiveMinAgo);
+
+      state.reservaciones.push({
+        id: 'res-aprobada-vencida-hoy',
+        folio: 'RES-VENC-HOY',
+        tipo: 'equipo',
+        equipo_id: 'eq-x',
+        codigo_plai_asignado: 'PLAI-X',
+        usuario_email: 'user@plai.mx',
+        fecha_uso: expiredDate,
+        hora_inicio: expiredStart < expiredEnd ? expiredStart : '00:00',
+        hora_fin: expiredEnd,
+        estado: 'Aprobada',
+      });
+
+      const res = await POST(
+        new NextRequest('http://localhost:3000/api/bitacora', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            codigoPlai: 'PLAI-X',
+            usuarioNombre: 'Usuario Uno',
+            fechaEntrega: `${getMexicoTodayYmd()}T16:00`,
+            fechaDevolucionEstimada: `${getMexicoTodayYmd()}T18:00`,
+            reservaId: 'res-aprobada-vencida-hoy',
+          }),
+        })
+      );
+      expect(res.status).toBe(409);
+      const json = await res.json();
+      expect(json.message).toMatch(/venci/i);
       expect(state.equipos.find((e) => e.id === 'eq-x')?.estado).toBe('Reservado');
       expect(state.bitacora_uso).toHaveLength(0);
     });
