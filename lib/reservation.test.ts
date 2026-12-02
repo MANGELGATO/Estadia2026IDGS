@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { validateTimeRange, toMinutes, MAX_LOAN_MINUTES } from './reservation';
+import {
+  validateTimeRange,
+  validateCourseDuration,
+  toMinutes,
+  MAX_LOAN_MINUTES,
+} from './reservation';
 
 describe('toMinutes', () => {
   it('convierte HH:MM a minutos', () => {
@@ -29,5 +34,28 @@ describe('validateTimeRange', () => {
 
   it('rechaza fin anterior al inicio', () => {
     expect(validateTimeRange('10:00', '09:00')).toEqual({ valid: false, reason: 'non-positive' });
+  });
+});
+
+describe('validateCourseDuration', () => {
+  it('acepta cursos entre 30 minutos y 4 horas inclusive', () => {
+    expect(validateCourseDuration('10:00', '10:30')).toEqual({ valid: true });
+    expect(validateCourseDuration('10:00', '13:00')).toEqual({ valid: true });
+    expect(validateCourseDuration('10:00', '14:00')).toEqual({ valid: true });
+  });
+
+  it('rechaza cursos menores a 30 minutos o mayores a 4 horas', () => {
+    expect(validateCourseDuration('10:00', '10:05')).toMatchObject({
+      valid: false,
+      reason: 'too-short',
+    });
+    expect(validateCourseDuration('10:00', '14:30')).toMatchObject({
+      valid: false,
+      reason: 'too-long',
+    });
+    expect(validateCourseDuration('12:00', '11:00')).toMatchObject({
+      valid: false,
+      reason: 'non-positive',
+    });
   });
 });

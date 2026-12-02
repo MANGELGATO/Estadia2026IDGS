@@ -3,7 +3,7 @@ import { NextRequest } from 'next/server';
 import { GET, PUT } from './route';
 import * as nextAuth from 'next-auth';
 import { addDaysToYmd, getMexicoTodayYmd, isMexicoWeekendYmd, mexicoLocalToUtcIso } from '../../../lib/dateMexico';
-import { computeDeliveryEstimatedReturnMs } from '../../../lib/db';
+import { computeDeliveryEstimatedReturnMs, isReservacionExpired } from '../../../lib/db';
 
 function getFutureBusinessDay(minDaysAhead = 1): string {
   let candidate = addDaysToYmd(getMexicoTodayYmd(), minDaysAhead);
@@ -817,6 +817,33 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
       })
     );
     expect(invalidCourseHours.status).toBe(400);
+
+    // Curso editado a menos de 30 min (10:00-10:05) o más de 4 h (09:00-14:00) -> 400
+    const tooShortCourseEdit = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'cur-1',
+          horaInicio: '10:00',
+          horaFin: '10:05',
+        }),
+      })
+    );
+    expect(tooShortCourseEdit.status).toBe(400);
+
+    const tooLongCourseEdit = await PUT(
+      new NextRequest('http://localhost:3000/api/reservaciones', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'cur-1',
+          horaInicio: '09:00',
+          horaFin: '14:00',
+        }),
+      })
+    );
+    expect(tooLongCourseEdit.status).toBe(400);
   });
 
   it('permite aprobar múltiples reservaciones del mismo equipo en distintas fechas u horarios sin traslape', async () => {
@@ -1534,8 +1561,11 @@ describe('PUT /api/reservaciones — Máquina de estados de equipos (integridad)
     expect(computeDeliveryEstimatedReturnMs(sampleDay, '17:00', '18:50', at1855)).toBe(expected1900);
 
     const at1905 = new Date(mexicoLocalToUtcIso(sampleDay, '19:05')).getTime();
-    const expected1920 = new Date(mexicoLocalToUtcIso(sampleDay, '19:20')).getTime();
-    expect(computeDeliveryEstimatedReturnMs(sampleDay, '17:00', '19:00', at1905)).toBe(expected1920);
+    // Después de las 19:00 (cierre del laboratorio), la reservación ya vence y no se extiende fuera de horario
+    expect(isReservacionExpired(sampleDay, '19:00', new Date(at1905))).toBe(true);
+    expect(isReservacionExpired(sampleDay, '18:50', new Date(at1905))).toBe(true);
+    expect(isReservacionExpired(sampleDay, '12:00', new Date(at1210))).toBe(false);
+    expect(computeDeliveryEstimatedReturnMs(sampleDay, '17:00', '19:00', at1905)).toBe(expected1900);
 
     // 3. Usuario estándar en GET /api/reservaciones:
     //    - no dispara vencimientos globales en Directus (la fila ajena no se muta)

@@ -23,7 +23,7 @@ import {
   getMexicoNowHm,
   getMexicoTodayYmd,
 } from '../../../lib/dateMexico';
-import { validateLabSchedule } from '../../../lib/reservation';
+import { validateCourseDuration, validateLabSchedule } from '../../../lib/reservation';
 import { reservationRequiresEquipment } from '../../../lib/reservationState';
 import { reservacionUpdateSchema } from '../../../lib/validations/schemas';
 
@@ -239,8 +239,8 @@ export async function PUT(req: NextRequest) {
         }
       }
 
-      // El límite de horas por préstamo (`maxReservationHours`) solo aplica a reservaciones
-      // de equipo (`tipo === 'equipo'`), no a cursos ni solicitudes de espacio.
+      // El límite de horas por préstamo (`maxReservationHours`) aplica a reservaciones de equipo,
+      // mientras que los cursos/visitas se rigen por su rango de 30 min a 4 horas.
       if (requiresEquipment) {
         const sysConfig = await getSystemConfigFromDB();
         const maxReservationHours = Math.max(1, Number(sysConfig.maxReservationHours || 2));
@@ -254,6 +254,18 @@ export async function PUT(req: NextRequest) {
                   `La duración máxima configurada para reservaciones es de ${maxReservationHours} hora(s).`,
                 ],
               },
+            },
+            { status: 400 }
+          );
+        }
+      } else if (reserva.tipo === 'curso' && !isClosingStatus) {
+        const courseDuration = validateCourseDuration(effectiveStart, effectiveEnd);
+        if (!courseDuration.valid) {
+          return NextResponse.json(
+            {
+              success: false,
+              message: courseDuration.message,
+              errors: { horaFin: [courseDuration.message] },
             },
             { status: 400 }
           );

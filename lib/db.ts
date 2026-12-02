@@ -1266,7 +1266,9 @@ export const RESERVACION_EXPIRATION_GRACE_MINUTES = 15;
 
 /**
  * Indica si una reservación ya venció en `America/Mexico_City`, aplicando de forma
- * consistente el margen de tolerancia (`RESERVACION_EXPIRATION_GRACE_MINUTES`).
+ * consistente el margen de tolerancia (`RESERVACION_EXPIRATION_GRACE_MINUTES`),
+ * pero acotado estrictamente a la hora de cierre del laboratorio (`LAB_CLOSING_TIME = 19:00`):
+ * después de las 19:00 hrs del día programado la reservación vence de inmediato y no se permiten entregas.
  */
 export function isReservacionExpired(
   fechaUso?: string | null,
@@ -1275,9 +1277,23 @@ export function isReservacionExpired(
 ): boolean {
   const cleanDate = String(fechaUso || '').split('T')[0];
   if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) return false;
+  const cleanEnd = String(horaFin || '00:00').slice(0, 5);
+  const endMs = new Date(mexicoLocalToUtcIso(cleanDate, cleanEnd)).getTime();
+  const closingMs = new Date(mexicoLocalToUtcIso(cleanDate, LAB_CLOSING_TIME)).getTime();
+  const nowMs = now.getTime();
+  if (!Number.isNaN(endMs) && !Number.isNaN(closingMs)) {
+    if (nowMs >= closingMs) {
+      return true;
+    }
+    const graceDeadlineMs = Math.min(
+      endMs + RESERVACION_EXPIRATION_GRACE_MINUTES * 60_000,
+      closingMs
+    );
+    return nowMs > graceDeadlineMs;
+  }
   return isMexicoDateTimePast(
     cleanDate,
-    String(horaFin || '00:00'),
+    cleanEnd,
     now,
     RESERVACION_EXPIRATION_GRACE_MINUTES
   );
@@ -1293,9 +1309,9 @@ export const LATE_DELIVERY_EXTENSION_MINUTES = 15;
 /**
  * Calcula el instante UTC (ms) estimado de devolución al registrar una entrega:
  * - Si se entrega antes de `hora_fin`, respeta `hora_fin` (acotada al cierre `19:00`).
- * - Si se entrega tarde dentro de la tolerancia (`nowMs >= endMs`), otorga una extensión
+ * - Si se entrega tarde dentro de la tolerancia (`nowMs >= endMs` y antes de `19:00`), otorga una extensión
  *   corta (`LATE_DELIVERY_EXTENSION_MINUTES = 15 min`, o la duración reservada si fue menor),
- *   acotada a la hora de cierre (`19:00`) mientras aún no haya cerrado el laboratorio.
+ *   siempre acotada a la hora de cierre (`19:00`) para no generar devoluciones fuera de horario.
  */
 export function computeDeliveryEstimatedReturnMs(
   fechaUso: string,
@@ -1324,10 +1340,7 @@ export function computeDeliveryEstimatedReturnMs(
     LATE_DELIVERY_EXTENSION_MINUTES * 60_000
   );
   const extendedMs = nowMs + shortExtensionMs;
-  if (!Number.isNaN(closingMs) && nowMs < closingMs) {
-    return Math.min(extendedMs, closingMs);
-  }
-  return extendedMs;
+  return !Number.isNaN(closingMs) ? Math.min(extendedMs, closingMs) : extendedMs;
 }
 
 function projectEffectiveReservacionEstado(

@@ -14,7 +14,7 @@ import { requireSession, isStaffRole } from '../../../lib/authGuard';
 import { logger } from '../../../lib/logger';
 import { generateFolio } from '../../../lib/folio';
 import { addDaysToYmd, getMexicoNowHm, getMexicoTodayYmd } from '../../../lib/dateMexico';
-import { validateLabSchedule } from '../../../lib/reservation';
+import { validateCourseDuration, validateLabSchedule } from '../../../lib/reservation';
 import { courseRequestSchema, cursoPayloadSchema } from '../../../lib/validations/schemas';
 import {
   checkRateLimit,
@@ -225,6 +225,18 @@ export async function POST(req: NextRequest) {
             scheduleCheck.reason === 'weekend'
               ? { fecha: [scheduleCheck.message] }
               : { hora: [scheduleCheck.message] },
+        },
+        { status: 400 }
+      );
+    }
+
+    const courseDuration = validateCourseDuration(horaInicio, horaFin);
+    if (!courseDuration.valid) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: courseDuration.message,
+          errors: { hora: [courseDuration.message] },
         },
         { status: 400 }
       );

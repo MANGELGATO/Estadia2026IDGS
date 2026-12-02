@@ -3,6 +3,9 @@ import { isMexicoWeekendYmd } from './dateMexico';
 export const MAX_LOAN_MINUTES = 120;
 export const ABSOLUTE_MAX_LOAN_MINUTES = 8 * 60; // Tope técnico máximo configurable (8 horas)
 
+export const COURSE_MIN_DURATION_MINUTES = 30;
+export const COURSE_MAX_DURATION_MINUTES = 4 * 60; // 4 horas máximo por curso/visita
+
 export const LAB_OPENING_TIME = '09:00';
 export const LAB_CLOSING_TIME = '19:00';
 export const LAB_OPENING_MINUTES = 9 * 60; // 09:00
@@ -11,6 +14,10 @@ export const LAB_CLOSING_MINUTES = 19 * 60; // 19:00
 export type TimeRangeResult =
   | { valid: true }
   | { valid: false; reason: 'too-long' | 'non-positive' };
+
+export type CourseDurationValidation =
+  | { valid: true }
+  | { valid: false; reason: 'non-positive' | 'too-short' | 'too-long'; message: string };
 
 export type LabScheduleValidation =
   | { valid: true }
@@ -34,6 +41,40 @@ export function validateTimeRange(
   const diff = toMinutes(end) - toMinutes(start);
   if (diff > maxMinutes) return { valid: false, reason: 'too-long' };
   if (diff <= 0) return { valid: false, reason: 'non-positive' };
+  return { valid: true };
+}
+
+/**
+ * Regla de negocio de duración para cursos y visitas institucionales:
+ * - Duración mínima: 30 minutos (`COURSE_MIN_DURATION_MINUTES`).
+ * - Duración máxima: 4 horas (`COURSE_MAX_DURATION_MINUTES`).
+ */
+export function validateCourseDuration(
+  startTime: string,
+  endTime: string
+): CourseDurationValidation {
+  const diff = toMinutes(endTime) - toMinutes(startTime);
+  if (diff <= 0) {
+    return {
+      valid: false,
+      reason: 'non-positive',
+      message: 'La hora de fin debe ser posterior a la hora de inicio.',
+    };
+  }
+  if (diff < COURSE_MIN_DURATION_MINUTES) {
+    return {
+      valid: false,
+      reason: 'too-short',
+      message: `La duración mínima de un curso o visita es de ${COURSE_MIN_DURATION_MINUTES} minutos.`,
+    };
+  }
+  if (diff > COURSE_MAX_DURATION_MINUTES) {
+    return {
+      valid: false,
+      reason: 'too-long',
+      message: `La duración máxima de un curso o visita es de ${COURSE_MAX_DURATION_MINUTES / 60} horas.`,
+    };
+  }
   return { valid: true };
 }
 

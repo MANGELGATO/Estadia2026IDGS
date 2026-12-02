@@ -390,5 +390,39 @@ describe('/api/cursos API Endpoint (privacidad PII y validación Zod)', () => {
       })
     );
     expect(singleHourAt18.status).toBe(201);
+
+    // Duración menor a 30 minutos (10:00 - 10:05) -> 400
+    const tooShortCourse = await POST(
+      new NextRequest('http://localhost:3000/api/cursos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          solicitanteNombre: 'Usuario Actual',
+          fecha: futureDate,
+          hora: '10:00 - 10:05',
+          titulo: 'Curso demasiado corto',
+          asistentes: 10,
+          acceptPrivacy: true,
+        }),
+      })
+    );
+    expect(tooShortCourse.status).toBe(400);
+
+    // Duración mayor a 4 horas (09:00 - 15:00) -> 400
+    const tooLongCourse = await POST(
+      new NextRequest('http://localhost:3000/api/cursos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          solicitanteNombre: 'Usuario Actual',
+          fecha: futureDate,
+          hora: '09:00 - 15:00',
+          titulo: 'Curso demasiado largo',
+          asistentes: 10,
+          acceptPrivacy: true,
+        }),
+      })
+    );
+    expect(tooLongCourse.status).toBe(400);
   });
 });
